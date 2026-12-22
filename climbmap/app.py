@@ -201,6 +201,18 @@ class ClimbMapApp:
         self.lbl_status = ttk.Label(self.root, text="GPXファイルを開いてください", anchor="w")
         self.lbl_status.pack(fill="x", padx=5, pady=2)
 
+        # --- 到着時刻テキスト（先に下端の場所を確保する） ---
+        # 地図パネルは expand で伸びるため、後から詰めると
+        # ウィンドウが低いときにこの欄が画面外へ押し出されてしまう。
+        ttk.Label(self.root,
+                  text="↑ このエリアから到着時刻をコピペできます"
+                       "（スポット編集で自動更新・保存時にこの内容がテキストファイルになります）"
+                  ).pack(side="bottom", pady=(0, 4))
+
+        font = (self.font_name, 11) if self.font_name else (None, 11)
+        self.text_box = tk.Text(self.root, height=6, width=40, font=font)
+        self.text_box.pack(side="bottom", pady=2, padx=5, fill="x")
+
         # --- 中央: 地図（左）＋スポット一覧（右） ---
         center = ttk.Frame(self.root)
         center.pack(fill="both", expand=True, padx=5, pady=5)
@@ -247,15 +259,6 @@ class ClimbMapApp:
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.spot_canvas.bind(seq, _on_mousewheel)
             self.spot_list_frame.bind(seq, _on_mousewheel)
-
-        # --- 到着時刻テキスト ---
-        font = (self.font_name, 11) if self.font_name else (None, 11)
-        self.text_box = tk.Text(self.root, height=8, width=40, font=font)
-        self.text_box.pack(pady=2, padx=5, fill="x")
-
-        ttk.Label(self.root,
-                  text="↑ このエリアから到着時刻をコピペできます（スポット編集で自動更新・保存時にこの内容がテキストファイルになります）"
-                  ).pack(pady=(0, 4))
 
     def set_status(self, text: str):
         self.lbl_status.config(text=text)
@@ -495,24 +498,27 @@ class ClimbMapApp:
                 command=lambda i=idx: self._on_spot_visibility(i))
             check.pack(side="left")
 
-            name_var = tk.StringVar(master=self.root, value=wp.name)
-            entry = ttk.Entry(row, textvariable=name_var, width=24)
-            entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
-            entry.bind("<Return>", lambda e, i=idx: self._on_spot_rename(i))
-            entry.bind("<FocusOut>", lambda e, i=idx: self._on_spot_rename(i))
-
+            # 時刻と「戻す」ボタンは、名前欄より先に場所を確保する。
+            # 名前欄は expand で残り幅を占めるため、後から詰めると押し出される。
             time_str = wp.arrival_time[-8:] if wp.arrival_time else ""
-            ttk.Label(row, text=time_str).pack(side="right")
+            ttk.Label(row, text=time_str, width=9, anchor="e").pack(side="right")
 
             # マーカーを動かしたときだけ「戻す」ボタンを出す
             reset_btn = ttk.Button(
                 row, text="戻す", width=5,
                 command=lambda i=idx: self.reset_marker_position(i))
 
+            name_var = tk.StringVar(master=self.root, value=wp.name)
+            entry = ttk.Entry(row, textvariable=name_var, width=18)
+            entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            entry.bind("<Return>", lambda e, i=idx: self._on_spot_rename(i))
+            entry.bind("<FocusOut>", lambda e, i=idx: self._on_spot_rename(i))
+
             self.spot_rows.append({
                 "visible_var": visible_var,
                 "name_var": name_var,
                 "reset_btn": reset_btn,
+                "entry": entry,
             })
             self._update_spot_row_state(idx)
 
@@ -522,7 +528,9 @@ class ClimbMapApp:
             return
         btn = self.spot_rows[idx]["reset_btn"]
         if self.gpx_data.waypoints[idx].is_moved:
-            btn.pack(side="right", padx=(2, 4))
+            # 名前欄より前に詰めて、押し出されないようにする
+            btn.pack(side="right", padx=(2, 4),
+                     before=self.spot_rows[idx]["entry"])
         else:
             btn.pack_forget()
 
