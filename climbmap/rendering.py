@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 import matplotlib.patches as patches
 import matplotlib.patheffects as path_effects
+import numpy as np
 from matplotlib.figure import Figure
 
 from .geometry import rotate_points
@@ -38,6 +39,9 @@ class RenderSettings:
     # GUIのドラッグ移動・ホイール拡縮で調整した範囲を再描画後も維持するために使う。
     view: tuple[float, float, float, float] | None = None
     show_compass: bool = False  # 方位記号（N）を左下に表示するか
+    # アプリ画面でのプレビュー背景。"transparent"（市松）/"dark"/"light"。
+    # 画面上の見え方を変えるだけで、保存される透過PNGには影響しない。
+    preview_background: str = "dark"
 
 
 @dataclass
@@ -64,6 +68,8 @@ class MapRender:
     # 回転の中心と角度。プロット座標を元の緯度経度へ戻す際に使う。
     center: tuple[float, float] = (0.0, 0.0)
     angle_deg: float = 0.0
+    # プレビュー背景（市松）のAxes。保存時に取り除くために保持する。
+    preview_ax: object = None
 
 
 def render_map(data: GpxData,
@@ -173,8 +179,13 @@ def render_map(data: GpxData,
     ax.set_axis_off()
     fig.tight_layout()
 
+    # プレビュー用の背景（画面で見るためだけのもの。保存時は取り除く）。
+    # tight_layout の後に足して、レイアウト計算に影響させない。
+    preview_ax = _apply_preview_background(fig, settings.preview_background)
+
     return MapRender(figure=fig, ax=ax, labels=labels,
-                     center=center, angle_deg=settings.angle_deg)
+                     center=center, angle_deg=settings.angle_deg,
+                     preview_ax=preview_ax)
 
 
 def _draw_compass(ax, angle_deg: float):
@@ -228,6 +239,44 @@ def _draw_arrow(ax, arrow: Arrow, x_range: float, y_range: float):
             color="white", linewidth=3, zorder=5)
 
 
+def _apply_preview_background(fig, mode: str):
+    """アプリ画面でのプレビュー背景を設定する。
+
+    透過PNGの上に敷く下地を画面上で再現するためのもの。
+    保存時は save_png が取り除くので、出力ファイルには残らない。
+
+    Returns:
+        市松模様を描いたAxes（"transparent" 以外では None）
+    """
+    if mode == "transparent":
+        # 透過部分を表す定番の市松模様。図の縦横比に合わせてマス目を正方形に。
+        # 地図より目立たないよう、白と淡いグレーの控えめな組み合わせにする。
+        cols = 16
+        rows = max(1, round(cols * FIGSIZE[1] / FIGSIZE[0]))
+        checker = np.indices((rows, cols)).sum(axis=0) % 2
+        light, shade = (1.0, 1.0, 1.0), (0.898, 0.898, 0.898)
+        rgb = np.where(checker[:, :, None] == 0, light, shade)
+        preview_ax = fig.add_axes((0, 0, 1, 1), zorder=-1)
+        preview_ax.set_axis_off()
+        preview_ax.imshow(rgb, interpolation="nearest", aspect="auto")
+        return preview_ax
+
+    fig.patch.set_facecolor("#2B2B2B" if mode == "dark" else "#FFFFFF")
+    return None
+
+
 def save_png(render: MapRender, path: str):
-    """透過PNGとして保存する（動画編集ソフトでの重ね合わせ用）"""
-    render.figure.savefig(path, dpi=DPI, bbox_inches="tight", transparent=True)
+    """透過PNGとして保存する（動画編集ソフトでの重ね合わせ用）。
+
+    プレビュー用の背景（市松・暗・明）は画面で見るためだけのものなので、
+    保存の前に取り除く。どの背景を選んでいても出力は同じになる。
+    """
+    preview_ax = render.preview_ax
+    if preview_ax is not None:
+        preview_ax.set_visible(False)
+    try:
+        render.figure.savefig(path, dpi=DPI, bbox_inches="tight",
+                              transparent=True)
+    finally:
+        if preview_ax is not None:
+            preview_ax.set_visible(True)

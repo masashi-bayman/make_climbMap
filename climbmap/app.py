@@ -1,12 +1,14 @@
 """Tkinter GUI アプリケーション。
 
 使い方の流れ:
-    1. 「GPXを開く」で地名入りGPX（ヤマレコで変換したもの）を読み込む
-    2. 右側のスポット一覧で名前の編集・表示/非表示を切り替える
-    3. 回転を調整し、地図のドラッグ移動・ホイール拡縮で構図を決める
-    4. 地名ラベルをドラッグして位置を微調整
-    5. 必要なら方向矢印を配置（↑↓←→ボタンで向き指定）
-    6. 「保存」で透過PNGと到着時刻テキストを出力
+    1. 「GPXを開く」でGPXを読み込む
+    2. 「YAMAPのチェックポイントから作成」でスポットを作る
+       （ヤマレコで地名を入れたGPXなら、この手順は不要）
+    3. 右の「スポット」タブで名前の編集や表示の切り替えをする
+    4. 回転を調整し、地図のドラッグ移動・ホイール拡縮で構図を決める
+    5. 地名ラベルとマーカーをドラッグして位置を微調整
+    6. 必要なら「整える」タブで方向矢印を配置
+    7. 「保存」で透過PNGと到着時刻テキストを出力
 """
 
 import os
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import webbrowser
 from datetime import datetime
+from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -24,6 +27,7 @@ matplotlib.use("Agg")  # Tkへの描画は FigureCanvasTkAgg 経由で行う
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
+from . import theme
 from .fonts import setup_japanese_font
 from .gpx import GpxData, format_waypoint_times, parse_gpx
 from .geometry import rotate_points
@@ -36,6 +40,12 @@ SNAP_RATIO = 0.005
 
 # マーカー（青丸）をつかめる距離（ピクセル）
 MARKER_GRAB_PX = 14
+
+# アイコンなどの画像置き場（リポジトリ直下の assets/）
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
+# スポット一覧のチェック列の幅（見出しと行をそろえるため固定）
+COL_CHECK_PX = 34
 
 
 def reveal_in_file_manager(path: str):
@@ -61,14 +71,47 @@ def reveal_in_file_manager(path: str):
         subprocess.run(["xdg-open", target], check=True)
 
 
+def _load_icons():
+    """アプリアイコンを読み込む。
+
+    Tk 8.6 はPNGを直接読めるので追加の依存は要らない。縮小は、使えるなら
+    Pillow（matplotlibが依存しているので通常は入っている）で滑らかに、
+    無ければTk標準のsubsampleで行う。見つからなければ全てNoneを返す。
+
+    Returns:
+        (タスクバー用, ヘッダー用32px, 空状態用72px)
+    """
+    path = ASSETS_DIR / "icon.png"
+    if not path.exists():
+        return None, None, None
+    try:
+        full = tk.PhotoImage(file=str(path))
+    except tk.TclError:
+        return None, None, None
+
+    try:
+        from PIL import Image, ImageTk
+
+        src = Image.open(path).convert("RGBA")
+        small = ImageTk.PhotoImage(src.resize((32, 32), Image.LANCZOS))
+        large = ImageTk.PhotoImage(src.resize((72, 72), Image.LANCZOS))
+    except Exception:
+        # Pillowが無い/失敗した場合でもアイコンは出す（粗いが実用上問題ない）
+        small = full.subsample(max(1, full.width() // 32))
+        large = full.subsample(max(1, full.width() // 72))
+    return full, small, large
+
+
 class ClimbMapApp:
     def __init__(self, root: tk.Tk, gpx_path: str | None = None):
         self.root = root
-        self.root.title("登山マップ作成 - GPX軌跡プレビュー＆スポット到着時刻")
+        self.root.title("make_climbMap - 登山マップ作成")
         self.root.geometry("1200x1000")
+        self.root.minsize(980, 720)
 
         self.font_name = setup_japanese_font()
         self.settings = load_settings()
+        self.icon_photo, self.icon_small, self.icon_large = _load_icons()
 
         # データ・描画状態
         self.gpx_data: GpxData | None = None
@@ -80,6 +123,8 @@ class ClimbMapApp:
         self.spot_rows: list[dict] = []       # スポット一覧の行ウィジェット情報
         # 表示範囲 (x_min, x_max, y_min, y_max)。Noneなら自動
         self.view: tuple[float, float, float, float] | None = None
+        # プレビュー背景（画面上の見た目だけ。保存される透過PNGは変わらない）
+        self.preview_background = "dark"
 
         # ドラッグ状態（ラベル移動／マーカー移動／地図の移動／端での余白調整）
         self._drag_item = None
@@ -98,7 +143,8 @@ class ClimbMapApp:
         self._build_ui()
 
         if self.font_name is None:
-            self.set_status("警告: 日本語フォントが見つかりません。地名が正しく表示されない可能性があります。")
+            self.set_status("日本語フォントが見つかりません。"
+                            "地名が正しく表示されない可能性があります。", "warn")
 
         if gpx_path:
             self.root.after(100, lambda: self.load_gpx(gpx_path))
@@ -106,146 +152,263 @@ class ClimbMapApp:
     # ===== UI構築 =====
 
     def _build_ui(self):
-        # 横に広がりすぎないよう、操作パネルは2段に分ける
-        row1 = ttk.Frame(self.root, padding=(5, 5, 5, 0))
-        row1.pack(side="top", fill="x")
-        row2 = ttk.Frame(self.root, padding=(5, 3, 5, 0))
-        row2.pack(side="top", fill="x")
+        self.style = theme.apply(self.root, self.font_name)
+        self._apply_window_icon()
 
-        # --- 1段目: ファイル・保存 ---
-        frame_file = ttk.LabelFrame(row1, text="ファイル", padding=5)
-        frame_file.pack(side="left", padx=3, fill="y")
+        self._build_header()
+        self._build_step_bar()
+        self._build_status_bar()      # 下端を先に確保しておく
+        self._build_center()
+        self._build_spot_list()
+        self._update_step_bar()
 
-        ttk.Button(frame_file, text="GPXを開く",
-                   command=self.open_gpx).pack(side="left", padx=2)
-        ttk.Button(frame_file, text="保存",
-                   command=self.save_outputs).pack(side="left", padx=2)
-        ttk.Button(frame_file, text="保存先を開く",
-                   command=self.open_output_folder).pack(side="left", padx=2)
+    # --- ヘッダー（濃い地のタイトルバー） ---
 
-        # --- 1段目: YAMAPのチェックポイントからスポットを作る ---
-        frame_yamap = ttk.LabelFrame(row1, text="スポット作成", padding=5)
-        frame_yamap.pack(side="left", padx=3, fill="y")
+    def _build_header(self):
+        header = tk.Frame(self.root, bg=theme.DEEP_PINE)
+        header.pack(side="top", fill="x")
+        inner = tk.Frame(header, bg=theme.DEEP_PINE, padx=12, pady=8)
+        inner.pack(fill="x")
 
-        ttk.Button(frame_yamap, text="YAMAPのチェックポイントから作成",
-                   command=self.open_yamap_import).pack(side="left", padx=2)
+        if self.icon_small is not None:
+            tk.Label(inner, image=self.icon_small, bg=theme.DEEP_PINE
+                     ).pack(side="left", padx=(0, 8))
 
-        # --- 1段目: 外部サイトへのリンク（GPXの入手・地名付与） ---
-        frame_links = ttk.LabelFrame(row1, text="サイトを開く", padding=5)
-        frame_links.pack(side="left", padx=3, fill="y")
+        tk.Label(inner, text="make_climbMap", bg=theme.DEEP_PINE, fg="#FFFFFF",
+                 font=theme.font(self.font_name, theme.SIZE_TITLE, bold=True)
+                 ).pack(side="left")
 
-        ttk.Button(frame_links, text="YAMAP",
-                   command=lambda: self.open_url("yamap_url")
-                   ).pack(side="left", padx=2)
-        ttk.Button(frame_links, text="ヤマレコ",
-                   command=lambda: self.open_url("yamareco_url")
-                   ).pack(side="left", padx=2)
-        ttk.Button(frame_links, text="URL設定",
-                   command=self.edit_links).pack(side="left", padx=2)
+        # 右端から順に: 保存 → 保存先 → サイトリンク
+        self.btn_save = ttk.Button(inner, text="保存", style="Primary.TButton",
+                                   command=self.save_outputs, state="disabled")
+        self.btn_save.pack(side="right", padx=(6, 0))
 
-        # --- 1段目: 表示範囲 ---
-        frame_view = ttk.LabelFrame(row1, text="表示範囲", padding=5)
-        frame_view.pack(side="left", padx=3, fill="y")
+        self.btn_open_folder = ttk.Button(inner, text="保存先を開く",
+                                          style="OnPine.TButton",
+                                          command=self.open_output_folder,
+                                          state="disabled")
+        self.btn_open_folder.pack(side="right", padx=3)
 
-        ttk.Button(frame_view, text="リセット",
-                   command=self.reset_view).pack(side="left", padx=2)
-        ttk.Checkbutton(frame_view, text="方位記号(N)",
-                        variable=self.compass_var,
-                        command=self.redraw).pack(side="left", padx=4)
+        tk.Frame(inner, width=1, bg="#1C6485").pack(side="right", fill="y",
+                                                    padx=8)
 
-        # --- 2段目: 回転 ---
-        frame_rot = ttk.LabelFrame(row2, text="回転（度）", padding=5)
-        frame_rot.pack(side="left", padx=3, fill="y")
+        for text, key in (("URL設定", None), ("ヤマレコ", "yamareco_url"),
+                          ("YAMAP", "yamap_url")):
+            cmd = (self.edit_links if key is None
+                   else (lambda k=key: self.open_url(k)))
+            ttk.Button(inner, text=text, style="OnPine.TButton", command=cmd
+                       ).pack(side="right", padx=2)
 
+        # 読み込み中のファイル名（アプリ名の右隣）
+        self.lbl_file = tk.Label(inner, text="GPX未読み込み", bg=theme.DEEP_PINE,
+                                 fg="#9FC2D1",
+                                 font=theme.font(self.font_name,
+                                                 theme.SIZE_SMALL))
+        self.lbl_file.pack(side="left", padx=(12, 0))
+
+    # --- ステップバー（作業の順番を示す） ---
+
+    def _build_step_bar(self):
+        bar = ttk.Frame(self.root, padding=(12, 6, 12, 6))
+        bar.pack(side="top", fill="x")
+
+        self.step_labels = []
+        steps = ("① GPX読み込み", "② スポット作成", "③ 地図を整える", "④ 保存")
+        for i, text in enumerate(steps):
+            if i:
+                ttk.Label(bar, text="›", style="StepArrow.TLabel"
+                          ).pack(side="left", padx=2)
+            lbl = ttk.Label(bar, text=text, style="Step.TLabel")
+            lbl.pack(side="left")
+            self.step_labels.append((lbl, text))
+
+        # ステップ①②の実行ボタンは同じ行の右端に置く
+        self.btn_yamap = ttk.Button(
+            bar, text="YAMAPのチェックポイントから作成",
+            command=self.open_yamap_import, state="disabled")
+        self.btn_yamap.pack(side="right", padx=(6, 0))
+        ttk.Button(bar, text="GPXを開く", style="Secondary.TButton",
+                   command=self.open_gpx).pack(side="right")
+
+        ttk.Separator(self.root, orient="horizontal").pack(side="top", fill="x")
+
+    def _current_step(self) -> int:
+        """今どの段階か（1〜4）。ステップバーの強調に使う。"""
+        if self.gpx_data is None:
+            return 1
+        if not self.gpx_data.waypoints:
+            return 2
+        return 4 if self.last_saved_path else 3
+
+    def _update_step_bar(self):
+        current = self._current_step()
+        for i, (lbl, text) in enumerate(self.step_labels, start=1):
+            if i < current or (i == 4 and self.last_saved_path):
+                lbl.configure(style="StepDone.TLabel", text="✓" + text[1:])
+            elif i == current:
+                lbl.configure(style="StepCurrent.TLabel", text=text)
+            else:
+                lbl.configure(style="Step.TLabel", text=text)
+
+        loaded = "normal" if self.gpx_data is not None else "disabled"
+        self.btn_yamap.configure(state=loaded)
+        self.btn_save.configure(state=loaded)
+        self.btn_open_folder.configure(
+            state="normal" if self.last_saved_path else "disabled")
+
+    # --- ステータスバー ---
+
+    def _build_status_bar(self):
+        bar = ttk.Frame(self.root, padding=(12, 4))
+        bar.pack(side="bottom", fill="x")
+        ttk.Separator(self.root, orient="horizontal").pack(side="bottom",
+                                                           fill="x")
+
+        self.lbl_dot = ttk.Label(bar, text="●", style="Muted.TLabel")
+        self.lbl_dot.pack(side="left", padx=(0, 6))
+        self.lbl_status = ttk.Label(bar, text="GPXファイルを開いてください",
+                                    anchor="w", style="Muted.TLabel")
+        self.lbl_status.pack(side="left", fill="x", expand=True)
+
+    # --- 中央: プレビュー（左）＋タブパネル（右） ---
+
+    def _build_center(self):
+        center = ttk.Frame(self.root, padding=(12, 8))
+        center.pack(fill="both", expand=True)
+
+        # タブパネルは先に幅を確保する（地図はexpandで伸びるため）
+        self._build_side_panel(center)
+
+        preview = ttk.Frame(center)
+        preview.pack(side="left", fill="both", expand=True, padx=(0, 10))
+
+        self._build_preview_toolbar(preview)
+        # 地図はexpandで伸びるため、下に置くものを先に確保してから置く
+        ttk.Label(preview, style="Muted.TLabel", anchor="w",
+                  text="ラベル・青丸: ドラッグで移動　余白: 端をドラッグ"
+                       "　地図: ドラッグで移動・ホイールで拡大縮小"
+                  ).pack(side="bottom", fill="x", pady=(4, 0))
+        self._build_view_toolbar(preview)
+        self._build_preview_area(preview)
+
+    def _build_preview_toolbar(self, parent):
+        """プレビュー上部: 背景の切替（見た目だけ。保存結果は変わらない）"""
+        bar = ttk.Frame(parent)
+        bar.pack(side="top", fill="x", pady=(0, 6))
+
+        ttk.Label(bar, text="プレビュー", style="Heading.TLabel").pack(side="left")
+
+        self.bg_buttons = {}
+        for mode, text in (("light", "明"), ("dark", "暗"),
+                           ("transparent", "透過")):
+            btn = ttk.Button(bar, text=text, width=4, style="Tool.TButton",
+                             command=lambda m=mode: self.set_preview_background(m))
+            btn.pack(side="right", padx=1)
+            self.bg_buttons[mode] = btn
+        ttk.Label(bar, text="背景", style="Tool.TLabel").pack(side="right",
+                                                              padx=(0, 4))
+        self._refresh_bg_buttons()
+
+    def _build_preview_area(self, parent):
+        """地図キャンバスと、GPX未読込時の空状態を重ねて置く枠"""
+        self.preview_holder = tk.Frame(parent, bg=theme.BORDER)
+        self.preview_holder.pack(side="top", fill="both", expand=True)
+
+        self.panel_img = tk.Frame(self.preview_holder, bg=theme.PREVIEW_DARK)
+
+        # --- 空状態（GPX未読込） ---
+        self.empty_frame = tk.Frame(self.preview_holder, bg=theme.CARD)
+        inner = tk.Frame(self.empty_frame, bg=theme.CARD)
+        inner.place(relx=0.5, rely=0.5, anchor="center")
+
+        if self.icon_large is not None:
+            tk.Label(inner, image=self.icon_large, bg=theme.CARD
+                     ).pack(pady=(0, 14))
+        tk.Label(inner, text="GPXファイルを開いてください", bg=theme.CARD,
+                 fg=theme.DEEP_PINE,
+                 font=theme.font(self.font_name, theme.SIZE_HEADING, bold=True)
+                 ).pack()
+        tk.Label(inner,
+                 text="YAMAPの活動日記からダウンロードしたGPXを選んでください",
+                 bg=theme.CARD, fg=theme.MUTED,
+                 font=theme.font(self.font_name, theme.SIZE_SMALL)
+                 ).pack(pady=(4, 14))
+        ttk.Button(inner, text="GPXを開く", style="Primary.TButton",
+                   command=self.open_gpx).pack()
+
+        self.empty_frame.pack(fill="both", expand=True)
+
+    def _build_view_toolbar(self, parent):
+        """プレビュー下部: 表示範囲・回転・方位記号と、操作のヒント"""
+        bar = ttk.Frame(parent, style="Tool.TFrame", padding=(8, 5))
+        bar.pack(side="bottom", fill="x", pady=(6, 0))
+
+        ttk.Button(bar, text="表示リセット", style="Tool.TButton",
+                   command=self.reset_view).pack(side="left")
+
+        ttk.Label(bar, text="回転", style="Tool.TLabel").pack(side="left",
+                                                              padx=(10, 4))
         for ang in (0, 90, 180, 270):
-            ttk.Button(frame_rot, text=f"{ang}°", width=5,
+            ttk.Button(bar, text=f"{ang}°", width=4, style="Tool.TButton",
                        command=lambda a=ang: self.set_rotation(a)
                        ).pack(side="left", padx=1)
 
-        self.entry_rotation = ttk.Entry(frame_rot, width=5)
+        self.entry_rotation = ttk.Entry(bar, width=4)
         self.entry_rotation.insert(0, "0")
-        self.entry_rotation.pack(side="left", padx=3)
+        self.entry_rotation.pack(side="left", padx=(6, 2))
         self.entry_rotation.bind("<Return>", lambda e: self.apply_custom_rotation())
-        ttk.Button(frame_rot, text="適用",
-                   command=self.apply_custom_rotation).pack(side="left", padx=1)
+        ttk.Button(bar, text="適用", style="Tool.TButton",
+                   command=self.apply_custom_rotation).pack(side="left")
 
-        # --- 2段目: 矢印 ---
-        frame_arrow = ttk.LabelFrame(row2, text="方向矢印", padding=5)
-        frame_arrow.pack(side="left", padx=3, fill="y")
+        ttk.Checkbutton(bar, text="方位記号(N)", variable=self.compass_var,
+                        style="Spot.TCheckbutton",
+                        command=self.redraw).pack(side="left", padx=(10, 0))
 
-        ttk.Button(frame_arrow, text="位置をクリックで指定",
-                   command=self.pick_arrow_position).pack(side="left", padx=2)
+    # --- 右のタブパネル ---
 
-        for label, ang in (("→", 0), ("↑", 90), ("←", 180), ("↓", 270)):
-            ttk.Button(frame_arrow, text=label, width=3,
-                       command=lambda a=ang: self.set_arrow_angle(a)
-                       ).pack(side="left", padx=1)
+    def _build_side_panel(self, parent):
+        self.notebook = ttk.Notebook(parent, width=380)
+        self.notebook.pack(side="right", fill="y")
+        self.notebook.pack_propagate(False)
 
-        ttk.Label(frame_arrow, text="角度").pack(side="left", padx=(4, 1))
-        entry_angle = ttk.Entry(frame_arrow, width=5,
-                                textvariable=self.arrow_angle_var)
-        entry_angle.pack(side="left")
-        entry_angle.bind("<Return>", lambda e: self.redraw())
-        ttk.Button(frame_arrow, text="消去",
-                   command=self.clear_arrow).pack(side="left", padx=2)
+        self._build_tab_spots()
+        self._build_tab_adjust()
+        self._build_tab_output()
 
-        # --- 地図の操作方法（常時表示のヒント） ---
-        ttk.Label(
-            self.root,
-            text="地図の操作　ラベル/青丸: ドラッグで移動　余白: 端をドラッグ"
-                 "　全体: ドラッグで移動・ホイールで拡大縮小",
-            anchor="w", foreground="gray30",
-        ).pack(fill="x", padx=8, pady=(3, 0))
+    def _build_tab_spots(self):
+        tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
+        self.notebook.add(tab, text="スポット")
 
-        # --- ステータスバー ---
-        self.lbl_status = ttk.Label(self.root, text="GPXファイルを開いてください", anchor="w")
-        self.lbl_status.pack(fill="x", padx=5, pady=2)
+        ttk.Button(tab, text="マーカー位置を全て戻す", style="Secondary.TButton",
+                   command=self.reset_all_marker_positions
+                   ).pack(side="top", anchor="w", pady=(0, 8))
 
-        # --- 到着時刻テキスト（先に下端の場所を確保する） ---
-        # 地図パネルは expand で伸びるため、後から詰めると
-        # ウィンドウが低いときにこの欄が画面外へ押し出されてしまう。
-        ttk.Label(self.root,
-                  text="↑ このエリアから到着時刻をコピペできます"
-                       "（スポット編集で自動更新・保存時にこの内容がテキストファイルになります）"
-                  ).pack(side="bottom", pady=(0, 4))
+        # 列見出し（チェックが何を指すかを一目で分かるように）
+        head = ttk.Frame(tab, style="Card.TFrame")
+        head.pack(side="top", fill="x")
+        for text in ("地図", "時刻"):
+            cell = self._fixed_cell(head, COL_CHECK_PX)
+            ttk.Label(cell, text=text, style="CardMuted.TLabel",
+                      anchor="center").pack(expand=True)
+        ttk.Label(head, text="到着", style="CardMuted.TLabel", width=9,
+                  anchor="e").pack(side="right")
+        ttk.Label(head, text="スポット名", style="CardMuted.TLabel", anchor="w"
+                  ).pack(side="left", fill="x", expand=True, padx=(2, 4))
+        ttk.Separator(tab, orient="horizontal").pack(side="top", fill="x",
+                                                     pady=(3, 0))
 
-        font = (self.font_name, 11) if self.font_name else (None, 11)
-        self.text_box = tk.Text(self.root, height=6, width=40, font=font)
-        self.text_box.pack(side="bottom", pady=2, padx=5, fill="x")
+        body = ttk.Frame(tab, style="Card.TFrame")
+        body.pack(side="top", fill="both", expand=True)
 
-        # --- 中央: 地図（左）＋スポット一覧（右） ---
-        center = ttk.Frame(self.root)
-        center.pack(fill="both", expand=True, padx=5, pady=5)
-
-        # スポット一覧は地図パネルより先に場所を確保する。
-        # 地図は expand で伸びるため、後から詰めると幅を奪われて潰れる。
-        panel_spots = ttk.LabelFrame(center, text="スポット一覧（編集すると地図に反映）",
-                                     padding=5)
-        panel_spots.pack(side="right", fill="y", padx=(5, 0))
-
-        self.panel_img = tk.Frame(center, width=600, height=600, bg="black")
-        self.panel_img.pack(side="left", fill="both", expand=True)
-
-        spot_tools = ttk.Frame(panel_spots)
-        spot_tools.pack(side="top", fill="x", pady=(0, 4))
-        ttk.Button(spot_tools, text="マーカー位置を全て戻す",
-                   command=self.reset_all_marker_positions).pack(side="left")
-
-        ttk.Label(panel_spots,
-                  text="左のチェック = 地図に表示\n右のチェック = 時刻テキストに掲載",
-                  foreground="gray30", anchor="w", justify="left"
-                  ).pack(side="top", fill="x", pady=(0, 3))
-
-        # スクロール可能なスポットリスト
-        self.spot_canvas = tk.Canvas(panel_spots, width=340,
-                                     highlightthickness=0)
-        scrollbar = ttk.Scrollbar(panel_spots, orient="vertical",
+        self.spot_canvas = tk.Canvas(body, width=340, highlightthickness=0,
+                                     bg=theme.CARD)
+        scrollbar = ttk.Scrollbar(body, orient="vertical",
                                   command=self.spot_canvas.yview)
         self.spot_canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.spot_canvas.pack(side="left", fill="both", expand=True)
 
-        self.spot_list_frame = ttk.Frame(self.spot_canvas)
+        self.spot_list_frame = ttk.Frame(self.spot_canvas, style="Card.TFrame")
         self._spot_window = self.spot_canvas.create_window(
             (0, 0), window=self.spot_list_frame, anchor="nw")
         self.spot_list_frame.bind(
@@ -267,8 +430,138 @@ class ClimbMapApp:
             self.spot_canvas.bind(seq, _on_mousewheel)
             self.spot_list_frame.bind(seq, _on_mousewheel)
 
-    def set_status(self, text: str):
+    @staticmethod
+    def _fixed_cell(parent, width_px: int):
+        """見出しと行のチェックの左右位置をそろえるための固定幅の枠。
+
+        中身はこの枠を親にして作ること。別の親のウィジェットを in_ で
+        入れると、枠の方が上に重なって見えなくなる。
+        高さは fill="y" で行の高さに合わせる。
+        """
+        cell = tk.Frame(parent, width=width_px, height=1, bg=theme.CARD)
+        cell.pack_propagate(False)
+        cell.pack(side="left", fill="y")
+        return cell
+
+    def _build_tab_adjust(self):
+        tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
+        self.notebook.add(tab, text="整える")
+
+        ttk.Label(tab, text="方向矢印", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w")
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="進行方向などを示す矢印を地図に置けます。"
+                       "位置を指定してから向きを選んでください。"
+                  ).pack(anchor="w", pady=(2, 8))
+
+        ttk.Button(tab, text="位置をクリックで指定", style="Secondary.TButton",
+                   command=self.pick_arrow_position).pack(anchor="w")
+
+        dirs = ttk.Frame(tab, style="Card.TFrame")
+        dirs.pack(anchor="w", pady=8)
+        ttk.Label(dirs, text="向き", style="CardMuted.TLabel").pack(side="left",
+                                                                    padx=(0, 6))
+        for label, ang in (("→", 0), ("↑", 90), ("←", 180), ("↓", 270)):
+            ttk.Button(dirs, text=label, width=3, style="Tool.TButton",
+                       command=lambda a=ang: self.set_arrow_angle(a)
+                       ).pack(side="left", padx=1)
+
+        angle = ttk.Frame(tab, style="Card.TFrame")
+        angle.pack(anchor="w")
+        ttk.Label(angle, text="角度", style="CardMuted.TLabel").pack(side="left",
+                                                                     padx=(0, 6))
+        entry_angle = ttk.Entry(angle, width=6,
+                                textvariable=self.arrow_angle_var)
+        entry_angle.pack(side="left")
+        entry_angle.bind("<Return>", lambda e: self.redraw())
+        ttk.Label(angle, text="度（反時計回り）", style="CardMuted.TLabel"
+                  ).pack(side="left", padx=(4, 0))
+
+        ttk.Button(tab, text="矢印を消去", style="Secondary.TButton",
+                   command=self.clear_arrow).pack(anchor="w", pady=(10, 0))
+
+    def _build_tab_output(self):
+        tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
+        self.notebook.add(tab, text="出力")
+
+        ttk.Label(tab, text="スポット到着時刻", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w")
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="動画の説明欄などに貼り付けられます。"
+                       "スポットを編集すると自動で更新されます。"
+                  ).pack(anchor="w", pady=(2, 6))
+
+        font = theme.font(self.font_name, theme.SIZE_BODY)
+        self.text_box = tk.Text(tab, height=12, width=30, font=font,
+                                relief="solid", borderwidth=1,
+                                highlightthickness=0)
+        self.text_box.pack(fill="both", expand=True)
+
+        ttk.Button(tab, text="クリップボードにコピー", style="Secondary.TButton",
+                   command=self.copy_times_text).pack(anchor="w", pady=(8, 0))
+
+        ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
+
+        ttk.Label(tab, text="保存先", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w")
+        self.lbl_saved_path = ttk.Label(tab, style="CardMuted.TLabel",
+                                        justify="left", wraplength=330,
+                                        text="まだ保存していません")
+        self.lbl_saved_path.pack(anchor="w", pady=(2, 6))
+        ttk.Button(tab, text="保存先のフォルダを開く", style="Secondary.TButton",
+                   command=self.open_output_folder).pack(anchor="w")
+
+    # --- アイコン ---
+
+    def _apply_window_icon(self):
+        """ウィンドウとタスクバーのアイコンを設定する（無ければ何もしない）"""
+        if self.icon_photo is not None:
+            try:
+                self.root.iconphoto(True, self.icon_photo)
+            except tk.TclError:
+                pass
+        ico = ASSETS_DIR / "icon.ico"
+        if sys.platform == "win32" and ico.exists():
+            try:
+                self.root.iconbitmap(str(ico))
+            except tk.TclError:
+                pass
+
+    def set_status(self, text: str, kind: str = "info"):
+        """下端のステータスバーに1行で状況を出す。
+
+        kind: "info"（通常）/ "ok"（完了）/ "warn"（注意）/ "error"（失敗）
+        先頭の点の色を変えて、ひと目で種類が分かるようにする。
+        """
+        colors = {"info": theme.MUTED, "ok": theme.SUCCESS,
+                  "warn": theme.TRAIL_ORANGE, "error": "#DC2626"}
+        self.lbl_dot.configure(foreground=colors.get(kind, theme.MUTED))
         self.lbl_status.config(text=text)
+
+    def copy_times_text(self):
+        """到着時刻テキストをクリップボードへコピーする"""
+        text = self.text_box.get("1.0", tk.END).strip()
+        if not text:
+            self.set_status("コピーする到着時刻がありません", "warn")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.set_status("到着時刻をクリップボードにコピーしました", "ok")
+
+    def set_preview_background(self, mode: str):
+        """プレビューの背景を切り替える（保存される透過PNGは変わらない）"""
+        if mode == self.preview_background:
+            return
+        self.preview_background = mode
+        self._refresh_bg_buttons()
+        if self.gpx_data is not None:
+            self.redraw()
+
+    def _refresh_bg_buttons(self):
+        for mode, btn in self.bg_buttons.items():
+            btn.configure(style="ToolOn.TButton"
+                          if mode == self.preview_background
+                          else "Tool.TButton")
 
     # ===== 外部サイトへのリンク =====
 
@@ -346,30 +639,36 @@ class ClimbMapApp:
             data = parse_gpx(path)
         except Exception as e:
             messagebox.showerror("エラー", f"GPXの読み込みに失敗しました\n{e}")
+            self.set_status(f"読み込みに失敗しました: {os.path.basename(path)}",
+                            "error")
             return
 
         self.gpx_data = data
         self.gpx_path = path
         self.label_positions = {}
         self.view = None
+        self.last_saved_path = None
+
+        self.lbl_file.config(text=os.path.basename(path))
+        self.lbl_saved_path.config(text="まだ保存していません")
 
         self._build_spot_list()
         self.redraw()
         self._refresh_times_text()
+        self._update_step_bar()
 
         if data.waypoints:
             self.set_status(
-                f"読み込み完了: {os.path.basename(path)}"
-                f"（スポット {len(data.waypoints)} 件）"
-                " — 右の一覧で名前編集・表示切替、地図上でラベルと青丸をドラッグ調整"
+                f"スポット {len(data.waypoints)} 件を読み込みました"
+                " — 右の「スポット」タブで名前編集、地図上でラベルと青丸をドラッグ調整",
+                "ok",
             )
         else:
             # YAMAPから直接ダウンロードしたGPXには地名が入っていない。
             # チェックポイントの貼り付けか、ヤマレコ経由の地名付与で作成できる。
             self.set_status(
-                f"読み込み完了: {os.path.basename(path)}"
-                "（地名なし）— 「YAMAPのチェックポイントから作成」で"
-                "スポットを追加できます"
+                "地名のないGPXです — 「YAMAPのチェックポイントから作成」で"
+                "スポットを追加してください"
             )
 
     # ===== YAMAPのチェックポイントからスポットを作成 =====
@@ -471,9 +770,11 @@ class ClimbMapApp:
             self._build_spot_list()
             self.redraw()
             self._refresh_times_text()
+            self._update_step_bar()
             dialog.destroy()
             self.set_status(
-                f"YAMAPのチェックポイントから {len(waypoints)} 件のスポットを作成しました")
+                f"YAMAPのチェックポイントから {len(waypoints)} 件のスポットを作成しました",
+                "ok")
 
         ttk.Button(buttons, text="置き換えて作成",
                    command=lambda: apply(True)).pack(side="left", padx=4)
@@ -492,36 +793,53 @@ class ClimbMapApp:
             child.destroy()
         self.spot_rows = []
 
-        if self.gpx_data is None:
+        if self.gpx_data is None or not self.gpx_data.waypoints:
+            hint = ("GPXを開くとスポットがここに並びます。"
+                    if self.gpx_data is None else
+                    "スポットがありません。\n"
+                    "「YAMAPのチェックポイントから作成」で追加できます。")
+            ttk.Label(self.spot_list_frame, style="CardMuted.TLabel",
+                      justify="left", text=hint).pack(anchor="w", pady=8)
             return
 
         for idx, wp in enumerate(self.gpx_data.waypoints):
-            row = ttk.Frame(self.spot_list_frame)
-            row.pack(fill="x", pady=1)
+            if idx:
+                ttk.Separator(self.spot_list_frame, orient="horizontal"
+                              ).pack(fill="x")
 
+            row = ttk.Frame(self.spot_list_frame, style="Card.TFrame",
+                            padding=(0, 3))
+            row.pack(fill="x")
+
+            # チェックは見出し（地図／時刻）と同じ固定幅の枠に入れてそろえる
             map_var = tk.BooleanVar(master=self.root, value=wp.show_on_map)
+            cell_map = self._fixed_cell(row, COL_CHECK_PX)
             ttk.Checkbutton(
-                row, variable=map_var,
-                command=lambda i=idx: self._on_spot_map_toggle(i)).pack(side="left")
+                cell_map, variable=map_var, style="Spot.TCheckbutton",
+                command=lambda i=idx: self._on_spot_map_toggle(i)
+            ).pack(expand=True)
 
             text_var = tk.BooleanVar(master=self.root, value=wp.show_in_text)
+            cell_text = self._fixed_cell(row, COL_CHECK_PX)
             ttk.Checkbutton(
-                row, variable=text_var,
-                command=lambda i=idx: self._on_spot_text_toggle(i)).pack(side="left")
+                cell_text, variable=text_var, style="Spot.TCheckbutton",
+                command=lambda i=idx: self._on_spot_text_toggle(i)
+            ).pack(expand=True)
 
             # 時刻と「戻す」ボタンは、名前欄より先に場所を確保する。
             # 名前欄は expand で残り幅を占めるため、後から詰めると押し出される。
             time_str = wp.arrival_time[-8:] if wp.arrival_time else ""
-            ttk.Label(row, text=time_str, width=9, anchor="e").pack(side="right")
+            ttk.Label(row, text=time_str, width=9, anchor="e",
+                      style="Card.TLabel").pack(side="right")
 
             # マーカーを動かしたときだけ「戻す」ボタンを出す
             reset_btn = ttk.Button(
-                row, text="戻す", width=5,
+                row, text="戻す", width=5, style="Tool.TButton",
                 command=lambda i=idx: self.reset_marker_position(i))
 
             name_var = tk.StringVar(master=self.root, value=wp.name)
-            entry = ttk.Entry(row, textvariable=name_var, width=18)
-            entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            entry = ttk.Entry(row, textvariable=name_var, width=16)
+            entry.pack(side="left", fill="x", expand=True, padx=(2, 4))
             entry.bind("<Return>", lambda e, i=idx: self._on_spot_rename(i))
             entry.bind("<FocusOut>", lambda e, i=idx: self._on_spot_rename(i))
 
@@ -579,6 +897,7 @@ class ClimbMapApp:
             arrow=self._current_arrow(),
             view=self.view,
             show_compass=self.compass_var.get(),
+            preview_background=self.preview_background,
         )
 
     def _current_arrow(self) -> Arrow | None:
@@ -624,6 +943,13 @@ class ClimbMapApp:
         if self.canvas_tk is not None:
             self.canvas_tk.get_tk_widget().destroy()
             self.canvas_tk = None
+
+        # GPXを読み込んだら空状態を地図プレビューに差し替える。
+        # winfo_ismapped() はウィンドウが表示される前だと0を返すので、
+        # 配置されているかは winfo_manager() で判定する。
+        self.empty_frame.pack_forget()
+        if not self.panel_img.winfo_manager():
+            self.panel_img.pack(fill="both", expand=True)
 
         self.canvas_tk = FigureCanvasTkAgg(self.render.figure,
                                            master=self.panel_img)
@@ -992,10 +1318,13 @@ class ClimbMapApp:
                 f.write(self.text_box.get("1.0", tk.END).strip())
         except Exception as e:
             messagebox.showerror("エラー", f"保存中に問題が発生しました\n{e}")
+            self.set_status("保存に失敗しました", "error")
             return
 
         self.last_saved_path = img_path
-        self.set_status(f"保存しました: {img_path}")
+        self.lbl_saved_path.config(text=f"{img_path}\n{text_path}")
+        self._update_step_bar()
+        self.set_status(f"保存しました: {os.path.basename(img_path)}", "ok")
 
         if messagebox.askyesno(
             "保存完了",
