@@ -28,7 +28,11 @@ class Waypoint:
     lat: float          # GPX上の実際の座標（到着時刻の算出に使用済み）
     lon: float
     arrival_time: str = ""  # 'YYYY-MM-DD HH:MM:SS' (JST)
-    visible: bool = True    # 地図に表示するか（GUIの一覧で切り替え）
+    # 地図への表示と時刻テキストへの掲載は別々に切り替えられる。
+    # 同じ場所を2度通った場合に、マーカーは1つだけにして
+    # 通過時刻は両方残す、といった使い方ができる。
+    show_on_map: bool = True
+    show_in_text: bool = True
     # マーカーをドラッグで動かしたときの表示用座標（回転前の座標系）。
     # Noneなら実際の座標に描画する。
     moved_lat: float | None = None
@@ -148,12 +152,12 @@ def parse_gpx(gpx_path: str) -> GpxData:
 def format_waypoint_times(waypoints: list[Waypoint]) -> str:
     """スポット到着時刻の一覧テキスト（動画説明欄などへのコピペ用）。
 
-    非表示にしたスポットは含めない。
+    時刻テキストへの掲載を外したスポットは含めない。
     """
     lines = []
     n = 0
     for wp in waypoints:
-        if not wp.visible:
+        if not wp.show_in_text:
             continue
         n += 1
         time_str = wp.arrival_time[-8:] if wp.arrival_time else "--:--:--"

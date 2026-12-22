@@ -217,17 +217,24 @@ class ClimbMapApp:
         center = ttk.Frame(self.root)
         center.pack(fill="both", expand=True, padx=5, pady=5)
 
-        self.panel_img = tk.Frame(center, width=600, height=600, bg="black")
-        self.panel_img.pack(side="left", fill="both", expand=True)
-
+        # スポット一覧は地図パネルより先に場所を確保する。
+        # 地図は expand で伸びるため、後から詰めると幅を奪われて潰れる。
         panel_spots = ttk.LabelFrame(center, text="スポット一覧（編集すると地図に反映）",
                                      padding=5)
         panel_spots.pack(side="right", fill="y", padx=(5, 0))
+
+        self.panel_img = tk.Frame(center, width=600, height=600, bg="black")
+        self.panel_img.pack(side="left", fill="both", expand=True)
 
         spot_tools = ttk.Frame(panel_spots)
         spot_tools.pack(side="top", fill="x", pady=(0, 4))
         ttk.Button(spot_tools, text="マーカー位置を全て戻す",
                    command=self.reset_all_marker_positions).pack(side="left")
+
+        ttk.Label(panel_spots,
+                  text="左のチェック = 地図に表示\n右のチェック = 時刻テキストに掲載",
+                  foreground="gray30", anchor="w", justify="left"
+                  ).pack(side="top", fill="x", pady=(0, 3))
 
         # スクロール可能なスポットリスト
         self.spot_canvas = tk.Canvas(panel_spots, width=340,
@@ -492,11 +499,15 @@ class ClimbMapApp:
             row = ttk.Frame(self.spot_list_frame)
             row.pack(fill="x", pady=1)
 
-            visible_var = tk.BooleanVar(master=self.root, value=wp.visible)
-            check = ttk.Checkbutton(
-                row, variable=visible_var,
-                command=lambda i=idx: self._on_spot_visibility(i))
-            check.pack(side="left")
+            map_var = tk.BooleanVar(master=self.root, value=wp.show_on_map)
+            ttk.Checkbutton(
+                row, variable=map_var,
+                command=lambda i=idx: self._on_spot_map_toggle(i)).pack(side="left")
+
+            text_var = tk.BooleanVar(master=self.root, value=wp.show_in_text)
+            ttk.Checkbutton(
+                row, variable=text_var,
+                command=lambda i=idx: self._on_spot_text_toggle(i)).pack(side="left")
 
             # 時刻と「戻す」ボタンは、名前欄より先に場所を確保する。
             # 名前欄は expand で残り幅を占めるため、後から詰めると押し出される。
@@ -515,7 +526,8 @@ class ClimbMapApp:
             entry.bind("<FocusOut>", lambda e, i=idx: self._on_spot_rename(i))
 
             self.spot_rows.append({
-                "visible_var": visible_var,
+                "map_var": map_var,
+                "text_var": text_var,
                 "name_var": name_var,
                 "reset_btn": reset_btn,
                 "entry": entry,
@@ -534,10 +546,14 @@ class ClimbMapApp:
         else:
             btn.pack_forget()
 
-    def _on_spot_visibility(self, idx: int):
-        wp = self.gpx_data.waypoints[idx]
-        wp.visible = self.spot_rows[idx]["visible_var"].get()
+    def _on_spot_map_toggle(self, idx: int):
+        """地図にマーカーを表示するかの切り替え"""
+        self.gpx_data.waypoints[idx].show_on_map = self.spot_rows[idx]["map_var"].get()
         self.redraw()
+
+    def _on_spot_text_toggle(self, idx: int):
+        """時刻テキストに掲載するかの切り替え"""
+        self.gpx_data.waypoints[idx].show_in_text = self.spot_rows[idx]["text_var"].get()
         self._refresh_times_text()
 
     def _on_spot_rename(self, idx: int):

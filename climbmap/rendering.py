@@ -73,7 +73,7 @@ def render_map(data: GpxData,
     """GPXデータから地図Figureを生成する。
 
     Args:
-        data: 解析済みGPXデータ（visible=False のスポットは描画しない）
+        data: 解析済みGPXデータ（show_on_map が False のスポットは描画しない）
         settings: 回転角・マージン・矢印の設定
         font: 日本語フォント名（Noneならmatplotlibデフォルト）
         label_positions: ラベル位置の上書き {waypointインデックス: (x, y)}。
@@ -86,10 +86,10 @@ def render_map(data: GpxData,
         data.track["longitude"], data.track["latitude"], settings.angle_deg
     )
 
-    # 表示対象のウェイポイントを同じ中心で回転（元のインデックスを保持）
+    # 地図に表示するウェイポイントを同じ中心で回転（元のインデックスを保持）
     wp_rotated = []
     for idx, wp in enumerate(data.waypoints):
-        if not wp.visible:
+        if not wp.show_on_map:
             continue
         wxs, wys, _ = rotate_points([wp.plot_lon], [wp.plot_lat],
                                     settings.angle_deg, center=center)
