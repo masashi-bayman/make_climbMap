@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>make_climbMap - ブラウザでお試し</title>
+<meta name="description" content="YAMAPのGPXとチェックポイントから、地名入りの登山マップと到着時刻を作る。ブラウザ版のお試し。">
+<!-- GitHub Pages は docs/ を公開ルートにするため、docs/ の外（assets/）は参照できない。
+     アイコンは assets/icon.png のコピーを docs/ にも置いている。 -->
+<link rel="icon" href="./icon.png">
+<style>
+  :root {
+    --pine: #0B3B4D;
+    --orange: #F97316;
+    --sky: #0EA5E9;
+    --paper: #F7F5EF;
+    --card: #FFFFFF;
+    --ink: #1F2937;
+    --muted: #6B7280;
+    --border: #E5E0D5;
+    --ok: #15803D;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic",
+                 "Noto Sans JP", sans-serif;
+    font-size: 15px;
+    line-height: 1.6;
+  }
+  header {
+    background: var(--pine);
+    color: #fff;
+    padding: 14px 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  header img { width: 32px; height: 32px; border-radius: 6px; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 700; }
+  header .tag {
+    font-size: 12px;
+    background: rgba(255,255,255,.18);
+    padding: 2px 9px;
+    border-radius: 999px;
+  }
+  header a { color: #cfe6ef; font-size: 13px; margin-left: auto; }
+
+  .steps {
+    display: flex;
+    gap: 8px;
+    padding: 10px 20px;
+    background: #fff;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .step { color: var(--muted); }
+  .step.current { color: var(--orange); font-weight: 700; }
+  .step.done { color: var(--ok); }
+  .step + .step::before { content: "→ "; color: #cbd5e1; }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 420px;
+    gap: 16px;
+    padding: 16px 20px 32px;
+    align-items: start;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  .card h2 { font-size: 14px; margin: 0 0 10px; }
+
+  #drop {
+    border: 2px dashed #cbd5e1;
+    border-radius: 10px;
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--muted);
+    background: #fff;
+  }
+  #drop.over { border-color: var(--orange); background: #FFF7ED; }
+
+  button {
+    font: inherit;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: #fff;
+    padding: 7px 14px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: #F3F4F6; }
+  button.primary {
+    background: var(--orange);
+    border-color: var(--orange);
+    color: #fff;
+    font-weight: 700;
+  }
+  button.primary:hover:not(:disabled) { background: #EA6A06; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  canvas#preview {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    display: block;
+    border-radius: 8px;
+    background: #2B2B2B;
+  }
+
+  textarea {
+    width: 100%;
+    font: inherit;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 8px;
+    resize: vertical;
+  }
+  textarea#paste-area { height: 120px; font-size: 13px; }
+  textarea#times { height: 150px; font-size: 13px; background: #FAFAF8; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left;
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 2px 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  td { padding: 3px 4px; border-bottom: 1px solid #F1EEE6; vertical-align: middle; }
+  th:first-child, th:nth-child(2), td:first-child, td:nth-child(2) {
+    width: 34px; text-align: center;
+  }
+  td.time { width: 72px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  input.name {
+    width: 100%;
+    font: inherit;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 5px;
+    background: transparent;
+  }
+  input.name:hover { border-color: var(--border); }
+  input.name:focus { border-color: var(--sky); outline: none; background: #fff; }
+  input[type=checkbox] { accent-color: var(--sky); width: 16px; height: 16px; }
+
+  #warnings {
+    white-space: pre-wrap;
+    background: #FFF7ED;
+    border: 1px solid #FED7AA;
+    border-radius: 7px;
+    padding: 8px;
+    font-size: 12px;
+    margin: 8px 0 0;
+  }
+  #status {
+    padding: 8px 20px;
+    font-size: 13px;
+    border-top: 1px solid var(--border);
+    background: #fff;
+    color: var(--muted);
+  }
+  #status[data-kind=ok] { color: var(--ok); }
+  #status[data-kind=warn] { color: #B45309; }
+  #status[data-kind=error] { color: #B91C1C; }
+
+  .note {
+    font-size: 12px;
+    color: var(--muted);
+    margin: 10px 0 0;
+  }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+
+<header>
+  <img src="./icon.png" alt="">
+  <h1>make_climbMap</h1>
+  <span class="tag">ブラウザでお試し</span>
+  <span id="file-name" class="muted" style="color:#cfe6ef"></span>
+  <a href="https://github.com/masashi-bayman/make_climbMap">GitHubで見る</a>
+</header>
+
+<nav class="steps">
+  <span class="step" data-step="1">① GPXを読み込む</span>
+  <span class="step" data-step="2">② スポットを作る</span>
+  <span class="step" data-step="3">③ 確認する</span>
+</nav>
+
+<main>
+  <section>
+    <div id="drop">
+      <p><strong>GPXファイルをここにドロップ</strong></p>
+      <p class="muted">YAMAPからダウンロードした、地名の入っていないGPXでかまいません</p>
+      <button id="open-btn" class="primary">GPXを開く</button>
+      <input id="file-input" type="file" accept=".gpx,application/gpx+xml" hidden>
+    </div>
+
+    <div id="preview-wrap" class="card" hidden>
+      <h2>プレビュー</h2>
+      <canvas id="preview"></canvas>
+      <p class="note">
+        これは軌跡とスポット位置を確かめるための簡易表示です。
+        ラベルのドラッグ配置・余白調整・回転・透過PNGの書き出しは、
+        デスクトップ版の描画処理をこれから移植します。
+        現時点で完全な地図を作るには
+        <a href="https://github.com/masashi-bayman/make_climbMap">デスクトップ版</a>
+        をお使いください。
+      </p>
+    </div>
+  </section>
+
+  <section style="display:grid; gap:16px;">
+    <div class="card">
+      <h2>YAMAPのチェックポイントから作成</h2>
+      <p class="muted" style="margin-top:0">
+        活動日記のチェックポイント（コースタイム）欄をそのままコピーして貼り付けてください。
+        時刻から軌跡を検索してスポットを作ります。
+      </p>
+      <textarea id="paste-area" disabled
+        placeholder="先にGPXを読み込んでください"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="parse-btn" disabled>解析する</button>
+      </div>
+
+      <div id="parse-result" hidden style="margin-top:10px">
+        <table>
+          <thead><tr><th style="width:56px">時刻</th><th>スポット名</th></tr></thead>
+          <tbody id="preview-rows"></tbody>
+        </table>
+        <p id="warnings" hidden></p>
+        <div class="row" style="margin-top:8px">
+          <button id="apply-btn" class="primary">置き換えて作成</button>
+          <button id="cancel-btn">キャンセル</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>スポット</h2>
+      <table>
+        <thead>
+          <tr><th title="地図に表示">地図</th><th title="時刻テキストに掲載">時刻</th>
+              <th>スポット名</th><th>到着</th></tr>
+        </thead>
+        <tbody id="spot-rows"></tbody>
+      </table>
+      <p id="spot-empty" class="muted">
+        スポットがありません。GPXを読み込んで、チェックポイントから作成してください。
+      </p>
+      <p class="note">
+        「地図」と「時刻」は別々に切り替えられます。同じ場所を2回通ったときに、
+        マーカーは1つだけにして通過時刻は両方残す、といった使い方ができます。
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>到着時刻テキスト</h2>
+      <textarea id="times" readonly></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="copy-btn">コピー</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<p id="status">GPXファイルを読み込んでください。</p>
+
+<script type="module" src="./web/ui.js"></script>
+</body>
+</html>
