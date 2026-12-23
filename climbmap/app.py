@@ -272,6 +272,7 @@ class ClimbMapApp:
         loaded = "normal" if self.gpx_data is not None else "disabled"
         self.btn_yamap.configure(state=loaded)
         self.btn_save.configure(state=loaded)
+        self.btn_save_output.configure(state=loaded)
         self.btn_poster.configure(state=loaded)
         self.btn_open_folder.configure(
             state="normal" if self.last_saved_path else "disabled")
@@ -504,6 +505,19 @@ class ClimbMapApp:
         tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
         self.notebook.add(tab, text="出力")
 
+        ttk.Label(tab, text="動画用（今までの保存）", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w")
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="透過PNGと到着時刻テキストを保存します。"
+                       "上の「保存」ボタンと同じです。"
+                  ).pack(anchor="w", pady=(2, 6))
+        self.btn_save_output = ttk.Button(
+            tab, text="透過PNG＋時刻テキストを保存", style="Primary.TButton",
+            command=self.save_outputs, state="disabled")
+        self.btn_save_output.pack(anchor="w")
+
+        ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
+
         ttk.Label(tab, text="スポット到着時刻", style="Heading.TLabel",
                   background=theme.CARD).pack(anchor="w")
         ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
@@ -548,7 +562,7 @@ class ClimbMapApp:
             side="left", padx=(0, 6))
         ttk.Entry(row2, textvariable=self.poster_title_var, width=22).pack(side="left")
         ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
-                  text="空欄なら最後のスポット名を使います。"
+                  text="空欄なら最高点のスポット名を使います。"
                   ).pack(anchor="w", pady=(0, 6))
 
         row3 = ttk.Frame(tab, style="Card.TFrame")
@@ -563,6 +577,18 @@ class ClimbMapApp:
         self.lbl_poster_photo = ttk.Label(
             tab, style="CardMuted.TLabel", text="背景写真: なし（稜線シルエット）")
         self.lbl_poster_photo.pack(anchor="w", pady=(4, 0))
+
+        ttk.Label(tab, text="ポスタープレビュー", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w", pady=(10, 2))
+        self.lbl_poster_preview = ttk.Label(
+            tab, style="CardMuted.TLabel",
+            text="GPXを読み込むと、保存される絵のプレビューが出ます。")
+        self.lbl_poster_preview.pack(anchor="w")
+        self._poster_preview_img = None
+        self._poster_preview_job = None
+        for var in (self.poster_theme_var, self.poster_size_var,
+                    self.poster_title_var):
+            var.trace_add("write", lambda *a: self._schedule_poster_preview())
 
         ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
 
@@ -1002,6 +1028,7 @@ class ClimbMapApp:
             label_positions=self.label_positions,
         )
         self._mount_canvas()
+        self._schedule_poster_preview()
 
     def _mount_canvas(self):
         if self.canvas_tk is not None:
@@ -1404,8 +1431,50 @@ class ClimbMapApp:
         if path:
             self.poster_photo_path = path
             self.poster_theme_var.set("フォト")
+            self._schedule_poster_preview()
             self.lbl_poster_photo.config(
                 text=f"背景写真: {os.path.basename(path)}")
+
+    def _schedule_poster_preview(self):
+        """ポスタープレビューの更新を予約する（連続操作では最後だけ描く）。"""
+        if self.gpx_data is None:
+            return
+        if self._poster_preview_job is not None:
+            self.root.after_cancel(self._poster_preview_job)
+        self._poster_preview_job = self.root.after(
+            500, self._draw_poster_preview)
+
+    def _draw_poster_preview(self):
+        self._poster_preview_job = None
+        if self.gpx_data is None:
+            return
+        try:
+            import io
+            from PIL import Image, ImageTk
+            themes = {"地形図風": "topo", "ナイト": "night", "フォト": "photo"}
+            fig = render_poster(
+                self.gpx_data,
+                PosterSettings(
+                    theme=themes.get(self.poster_theme_var.get(), "topo"),
+                    size=self.poster_size_var.get(),
+                    title=self.poster_title_var.get().strip(),
+                    angle_deg=self._current_settings().angle_deg,
+                    background_image=self.poster_photo_path,
+                ),
+                font=self.font_name,
+            )
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=60)
+            buf.seek(0)
+            img = Image.open(buf).convert("RGB")
+            img.thumbnail((330, 330), Image.LANCZOS)
+            self._poster_preview_img = ImageTk.PhotoImage(img)
+            self.lbl_poster_preview.config(
+                image=self._poster_preview_img, text="")
+        except Exception:
+            # プレビューが描けなくても本体は止めない
+            self.lbl_poster_preview.config(
+                image="", text="プレビューを描けませんでした。")
 
     def save_poster_image(self):
         """ポスター版（1枚絵）を保存する。"""
