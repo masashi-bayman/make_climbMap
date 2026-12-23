@@ -304,6 +304,22 @@ GitHubの Actions タブから「Windowsのexeをビルド」を手動実行し�
 - 貼り付けた時刻が軌跡の時間帯から30分以上離れている場合は、解析結果に
   注意メッセージが表示されます（GPXと活動日記が別の山行の可能性があります）
 
+## プライバシー
+
+本ツールは、利用者のデータを外部に送信しません。
+GPXの読み込み、地図の描画、ファイルの保存はすべて手元のPCの中だけで行われます。
+利用状況の収集や自動更新の確認も行いません。
+
+通信が発生するのは、「YAMAP」「ヤマレコ」のボタンを押してブラウザで
+各サイトを開くときだけです。
+
+> This program will not transfer any information to other networked systems
+> unless specifically requested by the user or the person installing or
+> operating it.
+
+ブラウザ版も同様です。読み込んだGPXはブラウザの中だけで処理され、
+サーバーへは送信されません。
+
 ## ライセンス
 
 [MIT License](LICENSE)
