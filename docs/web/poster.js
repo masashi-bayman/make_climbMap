@@ -2,6 +2,44 @@
 //
 // 動画オーバーレイ用の透過PNG（render.js）とは別に、SNSやブログに
 // そのまま貼れる1枚絵を作る。背景は地図タイルを使わず、手続き生成の
+// 星空（ナイトテーマの背景）。決定的な疑似乱数で毎回同じ星並びにする。
+function drawStars(ctx, w, h) {
+  let seed = 7;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const star = (x, y, r, alpha, color = '#FFFFFF') => {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  // 天の川: 斜めの帯に沿って細かい星を散らす
+  for (let i = 0; i < 700; i += 1) {
+    const t = rand();
+    const x = t * w;
+    const y = (0.02 + t * 0.55 + (rand() + rand() - 1) * 0.07) * h;
+    if (y > 0 && y < h) star(x, y, 0.5 + rand() * 0.9, 0.05 + rand() * 0.25, '#DCE9FF');
+  }
+  const bright = [];
+  for (let i = 0; i < 420; i += 1) {
+    const x = rand() * w;
+    const y = (1 - rand() ** 0.75) * h;   // 上ほど密に
+    const r = 0.5 + rand() ** 2 * 1.8;
+    const alpha = Math.min(0.25 + (1 - y / h) * 0.75, 1) * (0.4 + rand() * 0.6);
+    star(x, y, r, alpha);
+    if (i % 16 === 0) bright.push([x, y, r]);
+  }
+  // 明るい星には光のにじみを付ける
+  bright.forEach(([x, y, r]) => {
+    star(x, y, r * 4.5, 0.16, '#BFD8FF');
+    star(x, y, r * 1.5, 0.95);
+  });
+  ctx.globalAlpha = 1;
+}
+
 function elevColor(u) {
   const stops = [[64, 200, 255], [127, 216, 168], [255, 210, 63], [255, 140, 58]];
   const x = Math.min(Math.max(u, 0), 1) * (stops.length - 1);
@@ -53,6 +91,7 @@ export function drawPoster(canvas, data, opts = {}) {
     g.addColorStop(1, theme.bgBottom);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
+    if ((opts.theme || 'topo') === 'night') drawStars(ctx, W, H);
     if ((opts.theme || 'topo') === 'photo') {
       const ridges = [[0.42, '#6080A0'], [0.56, '#406080'], [0.72, '#263E54']];
       ridges.forEach(([base, color], k) => {
@@ -78,6 +117,7 @@ export function drawPoster(canvas, data, opts = {}) {
     g.addColorStop(1, 'rgba(0,0,0,0.62)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
+    if ((opts.theme || 'topo') === 'night') drawStars(ctx, W, H);
   }
   if (theme.frame) {
     ctx.strokeStyle = theme.frame;

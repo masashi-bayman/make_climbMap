@@ -39,7 +39,7 @@ THEMES = {
         "frame": "#78623C",
     },
     "night": {
-        "bg_top": "#0A1226", "bg_bottom": "#182A4A",
+        "bg_top": "#050A1A", "bg_bottom": "#16263F",
         "title": "#F0F7FF", "sub": "#96BEEB",
         "track": "#FFA040", "track_casing": "#060C1C", "gradient": True,
         "label_fg": "#E6F5FF", "label_bg": "#0A1830", "label_alpha": 0.88,
@@ -100,6 +100,33 @@ def _gradient_bg(ax, top_hex, bottom_hex):
     t = np.linspace(0, 1, 256)[:, None]
     img = top[None, None, :] * (1 - t[:, :, None]) + bottom[None, None, :] * t[:, :, None]
     ax.imshow(img, extent=(0, 1, 0, 1), aspect="auto", origin="upper", zorder=0)
+
+
+def _stars(bg):
+    """星空（ナイトテーマの背景）。決定的な乱数で毎回同じ星並びにする。"""
+    rng = np.random.default_rng(7)
+    n = 420
+    xs = rng.uniform(0, 1, n)
+    ys = rng.uniform(0, 1, n) ** 0.75          # 上ほど密に
+    sizes = rng.uniform(0.6, 3.2, n) ** 2      # 小さい星が大半
+    alphas = np.clip(0.25 + ys * 0.75, 0, 1) * rng.uniform(0.4, 1.0, n)
+    bg.scatter(xs, ys, s=sizes, c="white", alpha=alphas,
+               linewidths=0, zorder=1)
+    # 明るい星には光のにじみを付ける
+    k = rng.choice(n, 26, replace=False)
+    bg.scatter(xs[k], ys[k], s=sizes[k] * 14, c="#BFD8FF", alpha=0.16,
+               linewidths=0, zorder=1)
+    bg.scatter(xs[k], ys[k], s=sizes[k] * 2.2, c="white", alpha=0.95,
+               linewidths=0, zorder=1)
+    # 天の川: 斜めの帯に沿って細かい星を散らす
+    m = 700
+    t = rng.uniform(0, 1, m)
+    bx = t
+    by = 0.98 - t * 0.55 + rng.normal(0, 0.045, m)
+    keep = (by > 0) & (by < 1)
+    bg.scatter(bx[keep], by[keep], s=rng.uniform(0.3, 1.4, keep.sum()),
+               c="#DCE9FF", alpha=rng.uniform(0.05, 0.30, keep.sum()),
+               linewidths=0, zorder=1)
 
 
 def _photo_bg(ax, path, fig_w, fig_h):
@@ -166,6 +193,8 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
         _photo_bg(bg, settings.background_image, fig_w, fig_h)
     else:
         _gradient_bg(bg, theme["bg_top"], theme["bg_bottom"])
+        if settings.theme == "night":
+            _stars(bg)
     if theme["frame"]:
         from matplotlib.patches import FancyBboxPatch
         bg.add_patch(FancyBboxPatch(
