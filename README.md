@@ -142,6 +142,15 @@ cd make_climbMap
 ./setup.sh
 ```
 
+`setup.sh` は、OS側に必要なもの（tkinter・venv）が足りているかを先に確認し、
+足りなければ入れ方を表示して止まります。日本語フォントが無い場合も警告します。
+
+別のPythonを使いたいときは `PYTHON` で指定できます:
+
+```bash
+PYTHON=/usr/bin/python3.12 ./setup.sh
+```
+
 または手動で:
 
 ```bash
@@ -149,6 +158,30 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+### Raspberry Pi
+
+Raspberry Pi OS（64bit, Bookworm以降）で動きます。
+**tkinter と日本語フォントは pip では入らない**ので、先に apt で入れてください。
+
+```bash
+sudo apt update
+sudo apt install -y python3-tk python3-venv fonts-noto-cjk git
+
+git clone https://github.com/masashi-bayman/make_climbMap.git
+cd make_climbMap
+./setup.sh
+./run.sh
+```
+
+- **Pi 4 / Pi 5 を推奨**します。地図の再描画にmatplotlibを使うため、
+  Pi Zero や初代〜Pi 3 では操作がかなりもたつきます
+- デスクトップ環境（画面）が必要です。Liteイメージの場合は
+  `sudo apt install -y raspberrypi-ui-mods` などでデスクトップを入れるか、
+  VNC/X転送で画面を出してください
+- 依存パッケージの合計は200MB強あります。SDカードの空き容量にご注意ください
+- 32bit版OSでは、matplotlibやpandasのビルド済みパッケージが無く
+  インストールに失敗することがあります。**64bit版**をおすすめします
 
 ## 起動
 
