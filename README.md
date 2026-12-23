@@ -7,13 +7,9 @@ GPXの山行データから、**地名ラベル入りの登山ルートマップ
 
 YouTubeの縦動画（720x1280相当）の右側に重ねる用途を想定したサイズで出力されます。
 
-![アプリの画面](docs/screenshot.png)
-
-## 使い方（動画）
+![使い方のデモ](docs/demo.gif)
 
 YAMAPのチェックポイントを貼り付けてから、地図ができるまでの一連の流れです。
-
-![使い方のデモ](docs/demo.gif)
 
 1. GPXを開く（地名が入っていなくてOK）
 2. 「YAMAPのチェックポイントから作成」を押す
@@ -43,24 +39,7 @@ YAMAPのチェックポイントを貼り付けてから、地図ができるま
 スポット（地名）を用意する方法は2通りあります。
 **方法Aならヤマレコを経由せず、YAMAPだけで完結します。**
 
-```
-【方法A】YAMAPのチェックポイントを貼り付ける（おすすめ・ヤマレコ不要）
-
-  YAMAP                             本アプリ
-  ┌────────────────┐      ┌──────────────────────┐
-  │ GPXをダウンロード    │  →   │ GPXを読み込む             │
-  │ チェックポイント欄を  │  →   │ 貼り付けて「解析」→ 時刻から │
-  │ コピー              │      │ 座標を割り出しスポット作成    │
-  └────────────────┘      └──────────────────────┘
-
-【方法B】ヤマレコで地名を付与する（従来どおり）
-
-  YAMAP              ヤマレコ                本アプリ
-  ┌──────────┐    ┌──────────────┐    ┌────────────┐
-  │ GPXをDL     │ →  │ 地名入りGPXに    │ →  │ そのまま読み込む │
-  └──────────┘    │ 変換してDL       │    └────────────┘
-                    └──────────────┘
-```
+![全体の流れ](docs/flow.png)
 
 ### 1. YAMAPからGPXをダウンロード（共通）
 
@@ -159,30 +138,6 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Raspberry Pi
-
-Raspberry Pi OS（64bit, Bookworm以降）で動きます。
-**tkinter と日本語フォントは pip では入らない**ので、先に apt で入れてください。
-
-```bash
-sudo apt update
-sudo apt install -y python3-tk python3-venv fonts-noto-cjk git
-
-git clone https://github.com/masashi-bayman/make_climbMap.git
-cd make_climbMap
-./setup.sh
-./run.sh
-```
-
-- **Pi 4 / Pi 5 を推奨**します。地図の再描画にmatplotlibを使うため、
-  Pi Zero や初代〜Pi 3 では操作がかなりもたつきます
-- デスクトップ環境（画面）が必要です。Liteイメージの場合は
-  `sudo apt install -y raspberrypi-ui-mods` などでデスクトップを入れるか、
-  VNC/X転送で画面を出してください
-- 依存パッケージの合計は200MB強あります。SDカードの空き容量にご注意ください
-- 32bit版OSでは、matplotlibやpandasのビルド済みパッケージが無く
-  インストールに失敗することがあります。**64bit版**をおすすめします
-
 ## 起動
 
 ### Windows
@@ -208,6 +163,8 @@ run.bat 山行データ.gpx
 ※ venvを自分で有効化している場合は `python main.py` でも起動できます。
 
 ## 画面の構成
+
+![アプリの画面](docs/screenshot.png)
 
 | 場所 | 内容 |
 |---|---|

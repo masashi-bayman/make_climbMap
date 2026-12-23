@@ -140,3 +140,10 @@ Claudeからはリポジトリ設定（説明文・Topics・既定ブランチ�
   - Claude案の5つに、対応しているヤマレコと登山全般の語を足した。
 - Social preview画像: Settings → Social preview に `docs/social-preview.png` をアップロード（これも手動）。
 - 「Include in the home page」のチェックは触らなくてよい（Claude確認済み）。
+
+## README「全体の流れ」図（2026-12-23 choさん依頼で画像化）
+
+- `docs/flow.png`（1600×900）を作成済み。READMEのASCII図コードブロックを、次の一行に置き換える:
+  `![全体の流れ](docs/flow.png)`
+- 方法A（おすすめ・ヤマレコ不要）をオレンジ、方法B（ヤマレコ経由）を空色で分け、本アプリのカードには確定アイコンを入れた。
+- 生成スクリプトは夏海側で保持（`make_flow_diagram.py`）。文言修正が要れば再生成する。
