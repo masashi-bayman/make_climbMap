@@ -102,18 +102,18 @@ def _gradient_bg(ax, top_hex, bottom_hex):
     ax.imshow(img, extent=(0, 1, 0, 1), aspect="auto", origin="upper", zorder=0)
 
 
-def _stars(bg):
-    """星空（ナイトテーマの背景）。決定的な乱数で毎回同じ星並びにする。"""
-    rng = np.random.default_rng(7)
-    n = 420
+def _stars(bg, seed=7):
+    """星空（ナイトテーマの背景）。種は山行ごとに変える。"""
+    rng = np.random.default_rng(seed)
+    n = 650
     xs = rng.uniform(0, 1, n)
     ys = rng.uniform(0, 1, n) ** 0.75          # 上ほど密に
-    sizes = rng.uniform(0.6, 3.2, n) ** 2      # 小さい星が大半
-    alphas = np.clip(0.25 + ys * 0.75, 0, 1) * rng.uniform(0.4, 1.0, n)
+    sizes = rng.uniform(0.8, 4.2, n) ** 2      # 小さい星が大半
+    alphas = np.clip(0.35 + ys * 0.65, 0, 1) * rng.uniform(0.55, 1.0, n)
     bg.scatter(xs, ys, s=sizes, c="white", alpha=alphas,
                linewidths=0, zorder=1)
     # 明るい星には光のにじみを付ける
-    k = rng.choice(n, 26, replace=False)
+    k = rng.choice(n, 40, replace=False)
     bg.scatter(xs[k], ys[k], s=sizes[k] * 14, c="#BFD8FF", alpha=0.16,
                linewidths=0, zorder=1)
     bg.scatter(xs[k], ys[k], s=sizes[k] * 2.2, c="white", alpha=0.95,
@@ -124,8 +124,8 @@ def _stars(bg):
     bx = t
     by = 0.98 - t * 0.55 + rng.normal(0, 0.045, m)
     keep = (by > 0) & (by < 1)
-    bg.scatter(bx[keep], by[keep], s=rng.uniform(0.3, 1.4, keep.sum()),
-               c="#DCE9FF", alpha=rng.uniform(0.05, 0.30, keep.sum()),
+    bg.scatter(bx[keep], by[keep], s=rng.uniform(0.4, 2.0, keep.sum()),
+               c="#DCE9FF", alpha=rng.uniform(0.10, 0.45, keep.sum()),
                linewidths=0, zorder=1)
 
 
@@ -194,7 +194,10 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
     else:
         _gradient_bg(bg, theme["bg_top"], theme["bg_bottom"])
         if settings.theme == "night":
-            _stars(bg)
+            import hashlib
+            seed_src = f"{settings.title}|{getattr(data, 'title', '')}"
+            seed = int(hashlib.md5(seed_src.encode()).hexdigest()[:8], 16)
+            _stars(bg, seed=seed)
     if theme["frame"]:
         from matplotlib.patches import FancyBboxPatch
         bg.add_patch(FancyBboxPatch(
