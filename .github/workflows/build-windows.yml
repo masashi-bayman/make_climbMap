@@ -92,6 +92,9 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/make_climbMap.exe --clobber
           } else {
+            # リリースページはダウンロードの窓口になるので、署名なしで出る
+            # 警告の説明もそこに載せる（READMEを読まずに来る人が多いため）
             gh release create $tag dist/make_climbMap.exe `
-              --title "make_climbMap $tag" --generate-notes
+              --title "make_climbMap $tag" `
+              --notes-file .github/release-notes.md
           }
