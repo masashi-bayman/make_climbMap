@@ -31,6 +31,7 @@ from . import theme
 from .fonts import setup_japanese_font
 from .gpx import GpxData, format_waypoint_times, parse_gpx
 from .geometry import rotate_points
+from .poster import PosterSettings, render_poster, save_poster
 from .rendering import Arrow, RenderSettings, render_map, save_png
 from .settings import load_settings, save_settings
 from .yamap import build_waypoints, parse_checkpoints
@@ -152,6 +153,11 @@ class ClimbMapApp:
         self.arrow_x_var = tk.StringVar(master=root, value="")
         self.arrow_y_var = tk.StringVar(master=root, value="")
         self.arrow_angle_var = tk.StringVar(master=root, value="0")
+        # ポスター版（1枚絵）の設定
+        self.poster_theme_var = tk.StringVar(master=root, value="地形図風")
+        self.poster_size_var = tk.StringVar(master=root, value="1920x1080")
+        self.poster_title_var = tk.StringVar(master=root, value="")
+        self.poster_photo_path: str | None = None
 
         self._build_ui()
 
@@ -266,6 +272,7 @@ class ClimbMapApp:
         loaded = "normal" if self.gpx_data is not None else "disabled"
         self.btn_yamap.configure(state=loaded)
         self.btn_save.configure(state=loaded)
+        self.btn_poster.configure(state=loaded)
         self.btn_open_folder.configure(
             state="normal" if self.last_saved_path else "disabled")
 
@@ -512,6 +519,50 @@ class ClimbMapApp:
 
         ttk.Button(tab, text="クリップボードにコピー", style="Secondary.TButton",
                    command=self.copy_times_text).pack(anchor="w", pady=(8, 0))
+
+        ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
+
+        ttk.Label(tab, text="ポスター版（1枚絵）", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w")
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="SNSやブログにそのまま貼れる1枚絵を保存します。"
+                       "距離・累積標高・標高プロファイル入りです。"
+                  ).pack(anchor="w", pady=(2, 6))
+
+        row = ttk.Frame(tab, style="Card.TFrame")
+        row.pack(anchor="w", pady=(0, 6))
+        ttk.Label(row, text="テーマ", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 6))
+        ttk.Combobox(row, textvariable=self.poster_theme_var, width=10,
+                     state="readonly",
+                     values=("地形図風", "ナイト", "フォト")).pack(side="left")
+        ttk.Label(row, text="サイズ", style="CardMuted.TLabel").pack(
+            side="left", padx=(10, 6))
+        ttk.Combobox(row, textvariable=self.poster_size_var, width=11,
+                     state="readonly",
+                     values=("1920x1080", "1080x1350", "1080x1080")).pack(side="left")
+
+        row2 = ttk.Frame(tab, style="Card.TFrame")
+        row2.pack(anchor="w", pady=(0, 6))
+        ttk.Label(row2, text="タイトル", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 6))
+        ttk.Entry(row2, textvariable=self.poster_title_var, width=22).pack(side="left")
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="空欄なら最後のスポット名を使います。"
+                  ).pack(anchor="w", pady=(0, 6))
+
+        row3 = ttk.Frame(tab, style="Card.TFrame")
+        row3.pack(anchor="w")
+        ttk.Button(row3, text="背景写真を選ぶ（フォト用）",
+                   style="Secondary.TButton",
+                   command=self.pick_poster_photo).pack(side="left")
+        self.btn_poster = ttk.Button(
+            row3, text="ポスターPNGを保存", style="Primary.TButton",
+            command=self.save_poster_image, state="disabled")
+        self.btn_poster.pack(side="left", padx=(6, 0))
+        self.lbl_poster_photo = ttk.Label(
+            tab, style="CardMuted.TLabel", text="背景写真: なし（稜線シルエット）")
+        self.lbl_poster_photo.pack(anchor="w", pady=(4, 0))
 
         ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
 
@@ -1344,6 +1395,53 @@ class ClimbMapApp:
             f"画像: {img_path}\nテキスト: {text_path}\n\n保存先のフォルダを開きますか？",
         ):
             self.open_output_folder()
+
+    def pick_poster_photo(self):
+        """ポスター版フォトテーマの背景写真を選ぶ。"""
+        path = filedialog.askopenfilename(
+            title="背景写真を選ぶ",
+            filetypes=[("画像", "*.jpg *.jpeg *.png"), ("すべてのファイル", "*.*")])
+        if path:
+            self.poster_photo_path = path
+            self.poster_theme_var.set("フォト")
+            self.lbl_poster_photo.config(
+                text=f"背景写真: {os.path.basename(path)}")
+
+    def save_poster_image(self):
+        """ポスター版（1枚絵）を保存する。"""
+        if self.gpx_data is None:
+            messagebox.showinfo("情報", "先にGPXファイルを開いてください")
+            return
+        themes = {"地形図風": "topo", "ナイト": "night", "フォト": "photo"}
+        theme_key = themes.get(self.poster_theme_var.get(), "topo")
+        base_dir = os.path.dirname(os.path.abspath(self.gpx_path))
+        output_dir = os.path.join(
+            base_dir, f"output_{datetime.now().strftime('%Y%m%d')}")
+        os.makedirs(output_dir, exist_ok=True)
+        now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        img_path = os.path.join(
+            output_dir, f"poster_{theme_key}_{now_str}.png")
+        try:
+            fig = render_poster(
+                self.gpx_data,
+                PosterSettings(
+                    theme=theme_key,
+                    size=self.poster_size_var.get(),
+                    title=self.poster_title_var.get().strip(),
+                    angle_deg=self.rotation_var.get(),
+                    background_image=self.poster_photo_path,
+                ),
+                font=self.font_name,
+            )
+            save_poster(fig, img_path)
+        except Exception as e:
+            messagebox.showerror("エラー", f"保存中に問題が発生しました\n{e}")
+            self.set_status("ポスター版の保存に失敗しました", "error")
+            return
+        self.last_saved_path = img_path
+        self.lbl_saved_path.config(text=img_path)
+        self._update_step_bar()
+        self.set_status(f"保存しました: {os.path.basename(img_path)}", "ok")
 
     def open_output_folder(self):
         """保存先フォルダをファイルマネージャで開く。
