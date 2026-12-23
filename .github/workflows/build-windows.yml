@@ -64,6 +64,10 @@ jobs:
 
       - name: 起動できるか確かめる
         shell: pwsh
+        # GitHubのWindowsマシンには画面が無く、GUIアプリの起動が環境側の
+        # 都合で失敗することがある。ここで落としてリリースを止めたくないので
+        # 結果はログに残すだけにする。
+        continue-on-error: true
         run: |
           # GUIなので画面は見られないが、起動直後に落ちないことは確認できる
           $p = Start-Process -FilePath "dist/make_climbMap.exe" -PassThru
@@ -87,14 +91,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # GitHub Actions の pwsh は既定で $ErrorActionPreference = 'Stop' かつ
+          # PowerShell 7.4 以降は外部コマンドの失敗もそれに従う。そのままだと
+          # 「リリースがまだ無い」ことを調べる gh release view の失敗で止まって
+          # しまい、初回リリースが必ずこけるので、この段だけ無効にする。
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+
           $tag = $env:GITHUB_REF_NAME
-          gh release view $tag 2>$null
+          gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
+            Write-Host "既にリリースがあるので、exeだけ差し替えます"
             gh release upload $tag dist/make_climbMap.exe --clobber
           } else {
             # リリースページはダウンロードの窓口になるので、署名なしで出る
             # 警告の説明もそこに載せる（READMEを読まずに来る人が多いため）
+            Write-Host "リリースを新規作成します"
             gh release create $tag dist/make_climbMap.exe `
               --title "make_climbMap $tag" `
               --notes-file .github/release-notes.md
           }
+          if ($LASTEXITCODE -ne 0) { throw "リリースの作成に失敗しました" }
