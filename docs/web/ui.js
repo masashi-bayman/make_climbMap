@@ -7,7 +7,7 @@ import {
   computeLayout, drawMap, defaultSettings, makeProjector,
   measureLabel, exportPngBlob, outputSize,
 } from './render.js';
-import { exportPosterBlob } from './poster.js';
+import { drawPoster, exportPosterBlob } from './poster.js';
 
 // デスクトップ版と同じ操作感にするための定数
 const SNAP_RATIO = 0.005;     // マーカーの真上に近づいたらX座標をスナップ
@@ -53,6 +53,25 @@ function redraw() {
   const ctx = canvas.getContext('2d');
   drawMap(ctx, state.layout, { background: state.settings.previewBackground });
   $('out-size').textContent = `${canvas.width} × ${canvas.height} px`;
+  schedulePosterPreview();
+}
+
+// ポスターのプレビュー。等高線の生成が重いので、ドラッグ中など
+// redraw が連続する場面では少し待ってから描く。
+let posterPreviewTimer = null;
+function schedulePosterPreview() {
+  clearTimeout(posterPreviewTimer);
+  posterPreviewTimer = setTimeout(drawPosterPreview, 350);
+}
+
+function drawPosterPreview() {
+  if (!state.data) return;
+  drawPoster($('poster-preview'), state.data, {
+    theme: $('poster-theme').value,
+    size: $('poster-size').value,
+    angleDeg: state.settings.angleDeg,
+    bgImage: state.posterBgImage,
+  });
 }
 
 /** 画面上のマウス位置 → 出力ピクセル座標 */
@@ -540,6 +559,8 @@ function init() {
   });
   $('save-btn').addEventListener('click', savePng);
   $('poster-btn').addEventListener('click', savePoster);
+  $('poster-theme').addEventListener('change', drawPosterPreview);
+  $('poster-size').addEventListener('change', drawPosterPreview);
   $('poster-photo-btn').addEventListener('click', () => $('poster-photo').click());
   $('poster-photo').addEventListener('change', () => {
     const file = $('poster-photo').files[0];
@@ -548,6 +569,7 @@ function init() {
     img.onload = () => {
       state.posterBgImage = img;
       $('poster-theme').value = 'photo';
+      drawPosterPreview();
       setStatus(`背景写真「${file.name}」を設定しました`, 'ok');
     };
     img.src = URL.createObjectURL(file);
