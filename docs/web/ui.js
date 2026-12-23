@@ -69,6 +69,7 @@ function drawPosterPreview() {
   drawPoster($('poster-preview'), state.data, {
     theme: $('poster-theme').value,
     size: $('poster-size').value,
+    title: $('poster-title').value.trim(),
     angleDeg: state.settings.angleDeg,
     bgImage: state.posterBgImage,
   });
@@ -464,6 +465,7 @@ async function savePoster() {
     const blob = await exportPosterBlob(state.data, {
       theme: $('poster-theme').value,
       size: $('poster-size').value,
+      title: $('poster-title').value.trim(),
       angleDeg: state.settings.angleDeg,
       bgImage: state.posterBgImage,
     });
@@ -561,6 +563,7 @@ function init() {
   $('poster-btn').addEventListener('click', savePoster);
   $('poster-theme').addEventListener('change', drawPosterPreview);
   $('poster-size').addEventListener('change', drawPosterPreview);
+  $('poster-title').addEventListener('input', schedulePosterPreview);
   $('poster-photo-btn').addEventListener('click', () => $('poster-photo').click());
   $('poster-photo').addEventListener('change', () => {
     const file = $('poster-photo').files[0];
