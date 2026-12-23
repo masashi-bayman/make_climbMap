@@ -1,24 +1,25 @@
 // お試しページの画面制御
-//
-// 地図の本格的な描画（透過PNG出力・ラベルのドラッグ配置・余白調整）は
-// デスクトップ版の rendering.py 相当をこれから移植する。
-// ここでは軌跡とスポット位置が正しいことを確かめるための簡易プレビューを描く。
 
 import { parseGpx, formatWaypointTimes } from './gpx.js';
 import { parseCheckpoints, buildWaypoints } from './yamap.js';
+import { rotatePoints } from './geometry.js';
+import {
+  computeLayout, drawMap, defaultSettings, makeProjector,
+  measureLabel, exportPngBlob, outputSize,
+} from './render.js';
 
-const COLORS = {
-  track: '#FFFFFF',
-  marker: '#0EA5E9',
-  label: '#F97316',
-  labelText: '#FFFFFF',
-  backdrop: '#6F6F6F',
-};
+// デスクトップ版と同じ操作感にするための定数
+const SNAP_RATIO = 0.005;     // マーカーの真上に近づいたらX座標をスナップ
+const MARKER_GRAB_PX = 14;    // マーカーをつかめる距離
+const EDGE_GRAB_PX = 14;      // 余白をつかめる距離
 
 const state = {
-  data: null,       // parseGpx の結果
-  pending: null,    // 解析しただけでまだ作成していないスポット
-  fileName: '',
+  data: null,
+  pending: null,
+  settings: defaultSettings(),
+  labelPositions: new Map(),   // waypointインデックス → [x, y]（回転後の座標）
+  layout: null,
+  drag: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -37,83 +38,214 @@ function setStep(n) {
   });
 }
 
-// --- プレビュー描画 -------------------------------------------------------
+// --- 描画 -----------------------------------------------------------------
 
-function drawPreview() {
-  const canvas = $('preview');
-  const ctx = canvas.getContext('2d');
-  const scale = window.devicePixelRatio || 1;
-  const cssW = canvas.clientWidth;
-  const cssH = canvas.clientHeight;
-  canvas.width = Math.round(cssW * scale);
-  canvas.height = Math.round(cssH * scale);
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.clearRect(0, 0, cssW, cssH);
-
+function redraw() {
   if (!state.data) return;
+  const canvas = $('preview');
+  state.layout = computeLayout(state.data, state.settings, state.labelPositions);
 
-  const { lat, lon } = state.data.track;
-  const minX = Math.min(...lon);
-  const maxX = Math.max(...lon);
-  const minY = Math.min(...lat);
-  const maxY = Math.max(...lat);
+  const size = outputSize(state.layout);
+  canvas.width = size.w;
+  canvas.height = size.h;
+  const ctx = canvas.getContext('2d');
+  drawMap(ctx, state.layout, { background: state.settings.previewBackground });
+  $('out-size').textContent = `${canvas.width} × ${canvas.height} px`;
+}
 
-  const pad = 56;
-  const spanX = maxX - minX || 1e-6;
-  const spanY = maxY - minY || 1e-6;
-  const k = Math.min((cssW - pad * 2) / spanX, (cssH - pad * 2) / spanY);
-  const offX = (cssW - spanX * k) / 2;
-  const offY = (cssH - spanY * k) / 2;
+/** 画面上のマウス位置 → 出力ピクセル座標 */
+function toOutputPx(ev) {
+  const canvas = $('preview');
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((ev.clientX - rect.left) / rect.width) * canvas.width,
+    y: ((ev.clientY - rect.top) / rect.height) * canvas.height,
+  };
+}
 
-  // 経度→X、緯度→Y（上が北になるよう反転）
-  const px = (x) => offX + (x - minX) * k;
-  const py = (y) => cssH - (offY + (y - minY) * k);
+/** 画面上の距離 → 出力ピクセルの距離 */
+function pxRatio() {
+  const canvas = $('preview');
+  return canvas.width / canvas.getBoundingClientRect().width;
+}
 
-  ctx.fillStyle = COLORS.backdrop;
-  ctx.fillRect(0, 0, cssW, cssH);
+// --- 当たり判定 -----------------------------------------------------------
 
-  // 軌跡
-  ctx.beginPath();
-  for (let i = 0; i < lat.length; i += 1) {
-    const x = px(lon[i]);
-    const y = py(lat[i]);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+function labelAt(px) {
+  const ctx = $('preview').getContext('2d');
+  const p = makeProjector(state.layout);
+  // 後ろに描いたものを優先してつかむ
+  for (let i = state.layout.labels.length - 1; i >= 0; i -= 1) {
+    const l = state.layout.labels[i];
+    const m = measureLabel(ctx, l.name);
+    const cx = p.x(l.labelX);
+    const bottomY = p.y(l.labelY);
+    if (px.x >= cx - m.width / 2 && px.x <= cx + m.width / 2
+        && px.y >= bottomY - m.height && px.y <= bottomY) {
+      return l;
+    }
   }
-  ctx.strokeStyle = COLORS.track;
-  ctx.lineWidth = 2.5;
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.stroke();
+  return null;
+}
 
-  // スポット
-  ctx.font = '600 13px system-ui, sans-serif';
-  ctx.textBaseline = 'middle';
-  for (const wp of state.data.waypoints) {
-    if (!wp.showOnMap) continue;
-    const x = px(wp.plotLon);
-    const y = py(wp.plotLat);
-
-    const text = wp.name;
-    const w = ctx.measureText(text).width + 14;
-    const h = 22;
-    const bx = Math.min(Math.max(x - w / 2, 4), cssW - w - 4);
-    const by = Math.max(y - 34, 4);
-
-    ctx.fillStyle = COLORS.label;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, w, h, 4);
-    ctx.fill();
-    ctx.fillStyle = COLORS.labelText;
-    ctx.fillText(text, bx + 7, by + h / 2);
-
-    ctx.beginPath();
-    ctx.arc(x, y, 6, 0, Math.PI * 2);
-    ctx.fillStyle = COLORS.marker;
-    ctx.fill();
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+function markerAt(px) {
+  const p = makeProjector(state.layout);
+  const grab = MARKER_GRAB_PX * pxRatio();
+  let best = null;
+  let bestD = grab * grab;
+  for (const l of state.layout.labels) {
+    const dx = px.x - p.x(l.anchorX);
+    const dy = px.y - p.y(l.anchorY);
+    const d = dx * dx + dy * dy;
+    if (d <= bestD) { bestD = d; best = l; }
   }
+  return best;
+}
+
+function edgesAt(px) {
+  const { boxW, boxH, outW, outH } = state.layout;
+  const t = EDGE_GRAB_PX * pxRatio();
+  const x0 = (outW - boxW) / 2;
+  const y0 = (outH - boxH) / 2;
+  const edges = new Set();
+  if (px.x < x0 || px.x > x0 + boxW || px.y < y0 || px.y > y0 + boxH) return edges;
+  if (Math.abs(px.x - x0) < t) edges.add('left');
+  if (Math.abs(px.x - (x0 + boxW)) < t) edges.add('right');
+  if (Math.abs(px.y - y0) < t) edges.add('top');
+  if (Math.abs(px.y - (y0 + boxH)) < t) edges.add('bottom');
+  return edges;
+}
+
+function cursorFor(px) {
+  const e = edgesAt(px);
+  const h = e.has('left') || e.has('right');
+  const v = e.has('top') || e.has('bottom');
+  if (h && v) return 'nwse-resize';
+  if (h) return 'ew-resize';
+  if (v) return 'ns-resize';
+  if (labelAt(px)) return 'grab';
+  if (markerAt(px)) return 'pointer';
+  return 'default';
+}
+
+// --- 操作 -----------------------------------------------------------------
+
+function currentView() {
+  return state.layout.view.slice();
+}
+
+function onPointerDown(ev) {
+  if (!state.data || !state.layout) return;
+  const px = toOutputPx(ev);
+  $('preview').setPointerCapture(ev.pointerId);
+
+  const edges = edgesAt(px);
+  if (edges.size > 0) {
+    state.drag = { kind: 'edge', edges, view: currentView() };
+    return;
+  }
+  const label = labelAt(px);
+  if (label) {
+    state.drag = { kind: 'label', index: label.index };
+    return;
+  }
+  const marker = markerAt(px);
+  if (marker) {
+    state.drag = { kind: 'marker', index: marker.index };
+    return;
+  }
+  state.drag = { kind: 'pan', start: px, view: currentView() };
+}
+
+function onPointerMove(ev) {
+  if (!state.data || !state.layout) return;
+  const px = toOutputPx(ev);
+
+  if (!state.drag) {
+    $('preview').style.cursor = cursorFor(px);
+    return;
+  }
+
+  const p = makeProjector(state.layout);
+  const d = state.drag;
+
+  if (d.kind === 'label') {
+    let x = p.invX(px.x);
+    const y = p.invY(px.y);
+    const l = state.layout.labels.find((v) => v.index === d.index);
+    if (l) {
+      // マーカーの真上に近づいたらX座標をスナップ（引き出し線が垂直になる）
+      const [xMin, xMax] = state.layout.view;
+      const snap = (xMax - xMin) * SNAP_RATIO;
+      if (Math.abs(x - l.anchorX) < snap) x = l.anchorX;
+      state.labelPositions.set(d.index, [x, y]);
+      redraw();
+    }
+    return;
+  }
+
+  if (d.kind === 'marker') {
+    // 回転後の座標を回転前に戻して保持する（回転角を変えても移動が保たれる）
+    const r = rotatePoints([p.invX(px.x)], [p.invY(px.y)],
+      -state.settings.angleDeg, state.layout.center);
+    const wp = state.data.waypoints[d.index];
+    wp.movedLon = r.xs[0];
+    wp.movedLat = r.ys[0];
+    redraw();
+    return;
+  }
+
+  if (d.kind === 'pan') {
+    const [xMin, xMax, yMin, yMax] = d.view;
+    const { scale } = state.layout;
+    const dx = (px.x - d.start.x) / scale;
+    const dy = (px.y - d.start.y) / scale;
+    state.settings.view = [xMin - dx, xMax - dx, yMin + dy, yMax + dy];
+    redraw();
+    return;
+  }
+
+  if (d.kind === 'edge') {
+    const [xMin, xMax, yMin, yMax] = d.view;
+    const dataX = p.invX(px.x);
+    const dataY = p.invY(px.y);
+    const minW = (xMax - xMin) * 0.05;
+    const minH = (yMax - yMin) * 0.05;
+    let nx0 = xMin; let nx1 = xMax; let ny0 = yMin; let ny1 = yMax;
+    if (d.edges.has('left')) nx0 = Math.min(dataX, xMax - minW);
+    if (d.edges.has('right')) nx1 = Math.max(dataX, xMin + minW);
+    if (d.edges.has('bottom')) ny0 = Math.min(dataY, yMax - minH);
+    if (d.edges.has('top')) ny1 = Math.max(dataY, yMin + minH);
+    state.settings.view = [nx0, nx1, ny0, ny1];
+    redraw();
+  }
+}
+
+function onPointerUp(ev) {
+  if (state.drag) {
+    const kind = state.drag.kind;
+    state.drag = null;
+    if (kind === 'marker') {
+      setStatus('マーカーを移動しました（「マーカー位置を全て戻す」で元に戻せます）', 'ok');
+    }
+  }
+  try { $('preview').releasePointerCapture(ev.pointerId); } catch { /* 無視 */ }
+}
+
+function onWheel(ev) {
+  if (!state.data || !state.layout) return;
+  ev.preventDefault();
+  const px = toOutputPx(ev);
+  const p = makeProjector(state.layout);
+  const cx = p.invX(px.x);
+  const cy = p.invY(px.y);
+  const factor = ev.deltaY < 0 ? 0.9 : 1.1;
+  const [xMin, xMax, yMin, yMax] = currentView();
+  state.settings.view = [
+    cx + (xMin - cx) * factor, cx + (xMax - cx) * factor,
+    cy + (yMin - cy) * factor, cy + (yMax - cy) * factor,
+  ];
+  redraw();
 }
 
 // --- スポット一覧 ---------------------------------------------------------
@@ -122,33 +254,30 @@ function renderSpots() {
   const tbody = $('spot-rows');
   tbody.innerHTML = '';
   const wps = state.data ? state.data.waypoints : [];
-
   $('spot-empty').hidden = wps.length > 0;
 
   wps.forEach((wp, i) => {
     const tr = document.createElement('tr');
 
-    const mapTd = document.createElement('td');
-    const mapBox = document.createElement('input');
-    mapBox.type = 'checkbox';
-    mapBox.checked = wp.showOnMap;
-    mapBox.title = '地図にマーカーとラベルを表示する';
-    mapBox.addEventListener('change', () => {
-      wp.showOnMap = mapBox.checked;
-      drawPreview();
-    });
-    mapTd.appendChild(mapBox);
+    const mk = (checked, title, onChange) => {
+      const td = document.createElement('td');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = checked;
+      box.title = title;
+      box.addEventListener('change', () => onChange(box.checked));
+      td.appendChild(box);
+      return td;
+    };
 
-    const textTd = document.createElement('td');
-    const textBox = document.createElement('input');
-    textBox.type = 'checkbox';
-    textBox.checked = wp.showInText;
-    textBox.title = '到着時刻テキストに載せる';
-    textBox.addEventListener('change', () => {
-      wp.showInText = textBox.checked;
+    const mapTd = mk(wp.showOnMap, '地図にマーカーとラベルを表示する', (v) => {
+      wp.showOnMap = v;
+      redraw();
+    });
+    const textTd = mk(wp.showInText, '到着時刻テキストに載せる', (v) => {
+      wp.showInText = v;
       renderTimes();
     });
-    textTd.appendChild(textBox);
 
     const nameTd = document.createElement('td');
     const nameInput = document.createElement('input');
@@ -158,7 +287,7 @@ function renderSpots() {
     nameInput.addEventListener('input', () => {
       wp.name = nameInput.value;
       renderTimes();
-      drawPreview();
+      redraw();
     });
     nameTd.appendChild(nameInput);
 
@@ -173,14 +302,13 @@ function renderSpots() {
 }
 
 function renderTimes() {
-  const wps = state.data ? state.data.waypoints : [];
-  $('times').value = formatWaypointTimes(wps);
+  $('times').value = formatWaypointTimes(state.data ? state.data.waypoints : []);
 }
 
 function refreshAll() {
   renderSpots();
   renderTimes();
-  drawPreview();
+  redraw();
 }
 
 // --- GPX読み込み ----------------------------------------------------------
@@ -189,12 +317,16 @@ async function loadGpxFile(file) {
   try {
     const text = await file.text();
     state.data = parseGpx(text);
-    state.fileName = file.name;
+    state.labelPositions.clear();
+    state.settings = defaultSettings();
+    syncControls();
+
     $('file-name').textContent = file.name;
     $('drop').hidden = true;
     $('preview-wrap').hidden = false;
     $('paste-area').disabled = false;
     $('parse-btn').disabled = false;
+    $('save-btn').disabled = false;
 
     const n = state.data.waypoints.length;
     refreshAll();
@@ -256,6 +388,7 @@ function doApply() {
   if (!state.pending) return;
   state.data.waypoints = state.pending.waypoints;
   state.pending = null;
+  state.labelPositions.clear();
   $('parse-result').hidden = true;
   $('paste-area').value = '';
   refreshAll();
@@ -263,11 +396,52 @@ function doApply() {
   setStatus(`${state.data.waypoints.length} 件のスポットを作成しました`, 'ok');
 }
 
+// --- コントロール ---------------------------------------------------------
+
+function syncControls() {
+  $('angle').value = String(state.settings.angleDeg);
+  $('compass').checked = state.settings.showCompass;
+  document.querySelectorAll('[data-bg]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.bg === state.settings.previewBackground);
+  });
+}
+
+function setAngle(deg) {
+  state.settings.angleDeg = deg;
+  state.settings.view = null;      // 回転したら表示範囲を取り直す
+  state.labelPositions.clear();
+  $('angle').value = String(deg);
+  redraw();
+}
+
+async function savePng() {
+  if (!state.layout) return;
+  try {
+    const blob = await exportPngBlob(state.layout);
+    const now = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const name = `hiking_track_map_${now.getFullYear()}${p(now.getMonth() + 1)}`
+               + `${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}`
+               + `${p(now.getSeconds())}.png`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setStatus(`${name} を保存しました（背景は透過です）`, 'ok');
+    setStep(3);
+  } catch (err) {
+    setStatus(String(err.message || err), 'error');
+  }
+}
+
 // --- 起動 -----------------------------------------------------------------
 
 function init() {
   const drop = $('drop');
   const fileInput = $('file-input');
+  const canvas = $('preview');
 
   $('open-btn').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
@@ -275,10 +449,7 @@ function init() {
   });
 
   ['dragenter', 'dragover'].forEach((ev) => {
-    document.addEventListener(ev, (e) => {
-      e.preventDefault();
-      drop.classList.add('over');
-    });
+    document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); });
   });
   ['dragleave', 'drop'].forEach((ev) => {
     document.addEventListener(ev, (e) => {
@@ -299,6 +470,47 @@ function init() {
     $('parse-result').hidden = true;
   });
 
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+
+  document.querySelectorAll('[data-angle]').forEach((b) => {
+    b.addEventListener('click', () => setAngle(Number(b.dataset.angle)));
+  });
+  $('apply-angle').addEventListener('click', () => {
+    const v = Number($('angle').value);
+    if (Number.isNaN(v)) {
+      setStatus('回転は数値で指定してください', 'error');
+      return;
+    }
+    setAngle(v);
+  });
+  $('reset-view').addEventListener('click', () => {
+    state.settings.view = null;
+    redraw();
+    setStatus('表示範囲を初期状態に戻しました', 'ok');
+  });
+  $('reset-markers').addEventListener('click', () => {
+    if (!state.data) return;
+    state.data.waypoints.forEach((wp) => wp.resetPosition());
+    redraw();
+    setStatus('すべてのマーカー位置を元に戻しました', 'ok');
+  });
+  $('compass').addEventListener('change', () => {
+    state.settings.showCompass = $('compass').checked;
+    redraw();
+  });
+  document.querySelectorAll('[data-bg]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.settings.previewBackground = b.dataset.bg;
+      syncControls();
+      redraw();
+    });
+  });
+  $('save-btn').addEventListener('click', savePng);
+
   $('copy-btn').addEventListener('click', async () => {
     const text = $('times').value;
     if (!text) {
@@ -314,8 +526,11 @@ function init() {
     }
   });
 
-  window.addEventListener('resize', drawPreview);
+  syncControls();
   setStep(1);
+
+  // 自動テストから表示範囲やラベル位置を確認するためのフック
+  window.__state = state;
 }
 
 init();
