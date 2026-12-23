@@ -24,6 +24,17 @@ Pythonのインストールは不要です。ダブルクリックで起動し�
 気になる場合は、[ソースコード](https://github.com/masashi-bayman/make_climbMap)から
 直接動かすこともできます。手順はREADMEに書いてあります。
 
+## exeの出所を確かめる方法
+
+配布しているexeは、このリポジトリのソースからGitHub Actionsで自動ビルドされ、
+来歴証明（attestation）が付いています。改竄されていないことは次のどちらでも
+確かめられます。
+
+- SHA256: 同梱の `SHA256SUMS.txt` と、PowerShellの
+  `Get-FileHash make_climbMap.exe` の結果を比べる
+- 来歴証明: [GitHub CLI](https://cli.github.com/) で
+  `gh attestation verify make_climbMap.exe -R masashi-bayman/make_climbMap`
+
 ## できること
 
 - YAMAPのGPXと**チェックポイントの貼り付け**だけで地名入りの地図を作成
