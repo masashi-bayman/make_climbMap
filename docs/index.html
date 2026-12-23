@@ -47,7 +47,10 @@
     padding: 2px 9px;
     border-radius: 999px;
   }
-  header a { color: #cfe6ef; font-size: 13px; margin-left: auto; }
+  header a { color: #cfe6ef; font-size: 13px; white-space: nowrap; }
+  /* リンクはひとまとまりで右端に寄せる。狭い画面では3つそろって
+     次の行に送られる（1つだけ取り残されないように） */
+  header nav { margin-left: auto; display: flex; gap: 14px; }
 
   .steps {
     display: flex;
@@ -197,7 +200,11 @@
   <h1>make_climbMap</h1>
   <span class="tag">ブラウザでお試し</span>
   <span id="file-name" class="muted" style="color:#cfe6ef"></span>
-  <a href="https://github.com/masashi-bayman/make_climbMap">GitHubで見る</a>
+  <nav>
+    <a href="https://yamap.com/" target="_blank" rel="noopener">YAMAP</a>
+    <a href="https://www.yamareco.com/" target="_blank" rel="noopener">ヤマレコ</a>
+    <a href="https://github.com/masashi-bayman/make_climbMap">GitHubで見る</a>
+  </nav>
 </header>
 
 <nav class="steps">
