@@ -1,12 +1,12 @@
 """ポスター版（1枚絵）の描画。
 
 動画オーバーレイ用の透過PNG（rendering.py）とは別に、SNSやブログに
-そのまま貼れる1枚絵を作る。背景は地図タイルを使わず、手続き生成の
-疑似等高線か、利用者自身の山行写真を使う。ネットワーク送信はしない
+そのまま貼れる1枚絵を作る。背景は地図タイルを使わず、
+グラデーションか利用者自身の山行写真を使う。ネットワーク送信はしない
 （READMEのプライバシー方針を守るため）。
 
 テーマは3つだけに絞る:
-  topo  地形図風（生成りの紙＋疑似等高線＋朱の軌跡）
+  topo  地形図風（生成りの紙＋朱の軌跡）
   night ナイト（標高グラデーションの軌跡＋発光）
   photo フォト（自分の写真を背景に敷く。写真が無ければ稜線シルエット）
 """
@@ -30,7 +30,6 @@ SIZE_PRESETS = {
 THEMES = {
     "topo": {
         "bg_top": "#F7F2E4", "bg_bottom": "#EEE5CD",
-        "contour": "#B09869", "contour_alpha": 0.42,
         "title": "#3E3020", "sub": "#78623C",
         "track": "#C63428", "track_casing": "#FFFCF4", "gradient": False,
         "label_fg": "#FFFFFF", "label_bg": "#3E3020", "label_alpha": 0.92,
@@ -40,8 +39,7 @@ THEMES = {
         "frame": "#78623C",
     },
     "night": {
-        "bg_top": "#0A1226", "bg_bottom": "#182A4A",
-        "contour": "#78AAE6", "contour_alpha": 0.18,
+        "bg_top": "#050A1A", "bg_bottom": "#16263F",
         "title": "#F0F7FF", "sub": "#96BEEB",
         "track": "#FFA040", "track_casing": "#060C1C", "gradient": True,
         "label_fg": "#E6F5FF", "label_bg": "#0A1830", "label_alpha": 0.88,
@@ -52,7 +50,6 @@ THEMES = {
     },
     "photo": {
         "bg_top": "#4678AF", "bg_bottom": "#2A4058",
-        "contour": None, "contour_alpha": 0.0,
         "title": "#FFFFFF", "sub": "#EBF2FA",
         "track": "#FFC440", "track_casing": "#141E28", "gradient": False,
         "label_fg": "#FFFFFF", "label_bg": "#0F1926", "label_alpha": 0.88,
@@ -105,21 +102,31 @@ def _gradient_bg(ax, top_hex, bottom_hex):
     ax.imshow(img, extent=(0, 1, 0, 1), aspect="auto", origin="upper", zorder=0)
 
 
-def _contours(ax, theme, seed=11):
-    """疑似等高線。実在の地形ではない装飾（オフライン・帰属不要）。"""
+def _stars(bg, seed=7):
+    """星空（ナイトテーマの背景）。種は山行ごとに変える。"""
     rng = np.random.default_rng(seed)
-    gx, gy = 90, 60
-    xs = np.linspace(0, 1, gx)[None, :]
-    ys = np.linspace(0, 1, gy)[:, None]
-    field = np.zeros((gy, gx))
-    for _ in range(14):
-        cx, cy = rng.uniform(0, 1, 2)
-        amp, sig = rng.uniform(0.5, 1.4), rng.uniform(0.12, 0.4)
-        field += amp * np.exp(-(((xs - cx) ** 2 + (ys - cy) ** 2) / (2 * sig ** 2)))
-    field += 0.8 * xs
-    ax.contour(np.linspace(0, 1, gx), np.linspace(0, 1, gy), field,
-               levels=16, colors=[theme["contour"]],
-               linewidths=0.9, alpha=theme["contour_alpha"], zorder=1)
+    n = 650
+    xs = rng.uniform(0, 1, n)
+    ys = rng.uniform(0, 1, n) ** 0.75          # 上ほど密に
+    sizes = rng.uniform(0.8, 4.2, n) ** 2      # 小さい星が大半
+    alphas = np.clip(0.35 + ys * 0.65, 0, 1) * rng.uniform(0.55, 1.0, n)
+    bg.scatter(xs, ys, s=sizes, c="white", alpha=alphas,
+               linewidths=0, zorder=1)
+    # 明るい星には光のにじみを付ける
+    k = rng.choice(n, 40, replace=False)
+    bg.scatter(xs[k], ys[k], s=sizes[k] * 14, c="#BFD8FF", alpha=0.16,
+               linewidths=0, zorder=1)
+    bg.scatter(xs[k], ys[k], s=sizes[k] * 2.2, c="white", alpha=0.95,
+               linewidths=0, zorder=1)
+    # 天の川: 斜めの帯に沿って細かい星を散らす
+    m = 700
+    t = rng.uniform(0, 1, m)
+    bx = t
+    by = 0.98 - t * 0.55 + rng.normal(0, 0.045, m)
+    keep = (by > 0) & (by < 1)
+    bg.scatter(bx[keep], by[keep], s=rng.uniform(0.4, 2.0, keep.sum()),
+               c="#DCE9FF", alpha=rng.uniform(0.10, 0.45, keep.sum()),
+               linewidths=0, zorder=1)
 
 
 def _photo_bg(ax, path, fig_w, fig_h):
@@ -186,8 +193,11 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
         _photo_bg(bg, settings.background_image, fig_w, fig_h)
     else:
         _gradient_bg(bg, theme["bg_top"], theme["bg_bottom"])
-        if theme["contour"]:
-            _contours(bg, theme)
+        if settings.theme == "night":
+            import hashlib
+            seed_src = f"{settings.title}|{getattr(data, 'title', '')}"
+            seed = int(hashlib.md5(seed_src.encode()).hexdigest()[:8], 16)
+            _stars(bg, seed=seed)
     if theme["frame"]:
         from matplotlib.patches import FancyBboxPatch
         bg.add_patch(FancyBboxPatch(
@@ -324,7 +334,13 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
 
     # --- 下段: 標高プロファイル（左）＋統計パネル（右） ---
     if settings.show_profile and len(stats.profile_elev_m):
-        prect = [0.075, 0.155, 0.85, 0.115] if portrait else [0.075, 0.075, 0.50, 0.125]
+        from matplotlib.patches import FancyBboxPatch as _FBP
+        panel = [0.04, 0.135, 0.92, 0.155] if portrait else [0.04, 0.045, 0.545, 0.175]
+        bg.add_patch(_FBP(
+            (panel[0], panel[1]), panel[2], panel[3],
+            boxstyle="round,pad=0,rounding_size=0.012",
+            facecolor=theme["panel"], alpha=0.55, edgecolor="none", zorder=4))
+        prect = [0.075, 0.165, 0.85, 0.095] if portrait else [0.075, 0.070, 0.50, 0.110]
         pax = fig.add_axes(prect)
         pax.axis("off")
         d_km = stats.profile_dist_m / 1000
@@ -351,7 +367,7 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
                      color=theme["sub"], ha="center", va="top", zorder=5,
                      transform=blended_transform_factory(
                          pax.transData, pax.transAxes), **font_kw)
-        bg.text(prect[0], prect[1] + prect[3] + 0.018, "標高プロファイル",
+        bg.text(prect[0], panel[1] + panel[3] - 0.026, "標高プロファイル",
                 fontsize=16, fontweight="bold", color=theme["sub"],
                 zorder=5, **font_kw)
 
