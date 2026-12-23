@@ -154,6 +154,7 @@ class ClimbMapApp:
         self.arrow_y_var = tk.StringVar(master=root, value="")
         self.arrow_angle_var = tk.StringVar(master=root, value="0")
         # ポスター版（1枚絵）の設定
+        self.output_mode_var = tk.StringVar(master=root, value="overlay")
         self.poster_theme_var = tk.StringVar(master=root, value="地形図風")
         self.poster_size_var = tk.StringVar(master=root, value="1920x1080")
         self.poster_title_var = tk.StringVar(master=root, value="")
@@ -273,7 +274,6 @@ class ClimbMapApp:
         self.btn_yamap.configure(state=loaded)
         self.btn_save.configure(state=loaded)
         self.btn_save_output.configure(state=loaded)
-        self.btn_poster.configure(state=loaded)
         self.btn_open_folder.configure(
             state="normal" if self.last_saved_path else "disabled")
 
@@ -505,16 +505,83 @@ class ClimbMapApp:
         tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
         self.notebook.add(tab, text="出力")
 
-        ttk.Label(tab, text="動画用（今までの保存）", style="Heading.TLabel",
+        ttk.Label(tab, text="保存", style="Heading.TLabel",
                   background=theme.CARD).pack(anchor="w")
-        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+        mode_row = ttk.Frame(tab, style="Card.TFrame")
+        mode_row.pack(anchor="w", pady=(4, 6))
+        ttk.Radiobutton(mode_row, text="透過PNG＋時刻テキスト",
+                        variable=self.output_mode_var, value="overlay",
+                        command=self._on_output_mode_change,
+                        ).pack(side="left")
+        ttk.Radiobutton(mode_row, text="ポスター（1枚絵）",
+                        variable=self.output_mode_var, value="poster",
+                        command=self._on_output_mode_change,
+                        ).pack(side="left", padx=(12, 0))
+
+        # 透過PNG＋時刻テキスト（既定）
+        self.frame_overlay = ttk.Frame(tab, style="Card.TFrame")
+        self.frame_overlay.pack(anchor="w", fill="x")
+        ttk.Label(self.frame_overlay, style="CardMuted.TLabel",
+                  justify="left", wraplength=330,
                   text="透過PNGと到着時刻テキストを保存します。"
-                       "上の「保存」ボタンと同じです。"
-                  ).pack(anchor="w", pady=(2, 6))
+                  ).pack(anchor="w")
+
+        # ポスター（1枚絵）
+        self.frame_poster = ttk.Frame(tab, style="Card.TFrame")
+        ttk.Label(self.frame_poster, style="CardMuted.TLabel",
+                  justify="left", wraplength=330,
+                  text="SNSやブログにそのまま貼れる1枚絵を保存します。"
+                       "距離・累積標高・標高プロファイル入りです。"
+                  ).pack(anchor="w", pady=(0, 6))
+
+        row = ttk.Frame(self.frame_poster, style="Card.TFrame")
+        row.pack(anchor="w", pady=(0, 6))
+        ttk.Label(row, text="テーマ", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 6))
+        ttk.Combobox(row, textvariable=self.poster_theme_var, width=10,
+                     state="readonly",
+                     values=("地形図風", "ナイト", "フォト")).pack(side="left")
+        ttk.Label(row, text="サイズ", style="CardMuted.TLabel").pack(
+            side="left", padx=(10, 6))
+        ttk.Combobox(row, textvariable=self.poster_size_var, width=11,
+                     state="readonly",
+                     values=("1920x1080", "1080x1350", "1080x1080")).pack(side="left")
+
+        row2 = ttk.Frame(self.frame_poster, style="Card.TFrame")
+        row2.pack(anchor="w", pady=(0, 6))
+        ttk.Label(row2, text="タイトル", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 6))
+        ttk.Entry(row2, textvariable=self.poster_title_var, width=22).pack(side="left")
+        ttk.Label(self.frame_poster, style="CardMuted.TLabel",
+                  justify="left", wraplength=330,
+                  text="空欄ならGPXのタイトル、無ければ最高点のスポット名を使います。"
+                  ).pack(anchor="w", pady=(0, 6))
+
+        ttk.Button(self.frame_poster, text="背景写真を選ぶ（フォト用）",
+                   style="Secondary.TButton",
+                   command=self.pick_poster_photo).pack(anchor="w")
+        self.lbl_poster_photo = ttk.Label(
+            self.frame_poster, style="CardMuted.TLabel",
+            text="背景写真: なし（稜線シルエット）")
+        self.lbl_poster_photo.pack(anchor="w", pady=(4, 0))
+
+        ttk.Label(self.frame_poster, text="プレビュー",
+                  style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w", pady=(10, 2))
+        self.lbl_poster_preview = ttk.Label(
+            self.frame_poster, style="CardMuted.TLabel",
+            text="GPXを読み込むと、保存される絵のプレビューが出ます。")
+        self.lbl_poster_preview.pack(anchor="w")
+        self._poster_preview_img = None
+        self._poster_preview_job = None
+        for var in (self.poster_theme_var, self.poster_size_var,
+                    self.poster_title_var):
+            var.trace_add("write", lambda *a: self._schedule_poster_preview())
+
         self.btn_save_output = ttk.Button(
-            tab, text="透過PNG＋時刻テキストを保存", style="Primary.TButton",
-            command=self.save_outputs, state="disabled")
-        self.btn_save_output.pack(anchor="w")
+            tab, text="保存", style="Primary.TButton",
+            command=self.save_selected_output, state="disabled")
+        self.btn_save_output.pack(anchor="w", pady=(10, 0))
 
         ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
 
@@ -536,62 +603,6 @@ class ClimbMapApp:
 
         ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
 
-        ttk.Label(tab, text="ポスター版（1枚絵）", style="Heading.TLabel",
-                  background=theme.CARD).pack(anchor="w")
-        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
-                  text="SNSやブログにそのまま貼れる1枚絵を保存します。"
-                       "距離・累積標高・標高プロファイル入りです。"
-                  ).pack(anchor="w", pady=(2, 6))
-
-        row = ttk.Frame(tab, style="Card.TFrame")
-        row.pack(anchor="w", pady=(0, 6))
-        ttk.Label(row, text="テーマ", style="CardMuted.TLabel").pack(
-            side="left", padx=(0, 6))
-        ttk.Combobox(row, textvariable=self.poster_theme_var, width=10,
-                     state="readonly",
-                     values=("地形図風", "ナイト", "フォト")).pack(side="left")
-        ttk.Label(row, text="サイズ", style="CardMuted.TLabel").pack(
-            side="left", padx=(10, 6))
-        ttk.Combobox(row, textvariable=self.poster_size_var, width=11,
-                     state="readonly",
-                     values=("1920x1080", "1080x1350", "1080x1080")).pack(side="left")
-
-        row2 = ttk.Frame(tab, style="Card.TFrame")
-        row2.pack(anchor="w", pady=(0, 6))
-        ttk.Label(row2, text="タイトル", style="CardMuted.TLabel").pack(
-            side="left", padx=(0, 6))
-        ttk.Entry(row2, textvariable=self.poster_title_var, width=22).pack(side="left")
-        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
-                  text="空欄なら最高点のスポット名を使います。"
-                  ).pack(anchor="w", pady=(0, 6))
-
-        row3 = ttk.Frame(tab, style="Card.TFrame")
-        row3.pack(anchor="w")
-        ttk.Button(row3, text="背景写真を選ぶ（フォト用）",
-                   style="Secondary.TButton",
-                   command=self.pick_poster_photo).pack(side="left")
-        self.btn_poster = ttk.Button(
-            row3, text="ポスターPNGを保存", style="Primary.TButton",
-            command=self.save_poster_image, state="disabled")
-        self.btn_poster.pack(side="left", padx=(6, 0))
-        self.lbl_poster_photo = ttk.Label(
-            tab, style="CardMuted.TLabel", text="背景写真: なし（稜線シルエット）")
-        self.lbl_poster_photo.pack(anchor="w", pady=(4, 0))
-
-        ttk.Label(tab, text="ポスタープレビュー", style="Heading.TLabel",
-                  background=theme.CARD).pack(anchor="w", pady=(10, 2))
-        self.lbl_poster_preview = ttk.Label(
-            tab, style="CardMuted.TLabel",
-            text="GPXを読み込むと、保存される絵のプレビューが出ます。")
-        self.lbl_poster_preview.pack(anchor="w")
-        self._poster_preview_img = None
-        self._poster_preview_job = None
-        for var in (self.poster_theme_var, self.poster_size_var,
-                    self.poster_title_var):
-            var.trace_add("write", lambda *a: self._schedule_poster_preview())
-
-        ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=12)
-
         ttk.Label(tab, text="保存先", style="Heading.TLabel",
                   background=theme.CARD).pack(anchor="w")
         self.lbl_saved_path = ttk.Label(tab, style="CardMuted.TLabel",
@@ -600,6 +611,25 @@ class ClimbMapApp:
         self.lbl_saved_path.pack(anchor="w", pady=(2, 6))
         ttk.Button(tab, text="保存先のフォルダを開く", style="Secondary.TButton",
                    command=self.open_output_folder).pack(anchor="w")
+
+    def _on_output_mode_change(self):
+        """保存形式の切替。選んだ方の設定欄だけ出す。"""
+        if self.output_mode_var.get() == "poster":
+            self.frame_overlay.pack_forget()
+            self.frame_poster.pack(anchor="w", fill="x",
+                                   before=self.btn_save_output)
+            self._schedule_poster_preview()
+        else:
+            self.frame_poster.pack_forget()
+            self.frame_overlay.pack(anchor="w", fill="x",
+                                    before=self.btn_save_output)
+
+    def save_selected_output(self):
+        """選んでいる形式で保存する。"""
+        if self.output_mode_var.get() == "poster":
+            self.save_poster_image()
+        else:
+            self.save_outputs()
 
     # --- アイコン ---
 

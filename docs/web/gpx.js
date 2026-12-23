@@ -79,7 +79,7 @@ function childText(el, tag) {
  * GPXのテキストを解析して軌跡とウェイポイント（到着時刻付き）を返す。
  *
  * @param {string} xmlText GPXファイルの中身
- * @returns {{track: object, waypoints: Waypoint[]}}
+ * @returns {{track: object, waypoints: Waypoint[], title: string}}
  * @throws {Error} 軌跡ポイントが1つも含まれない場合
  */
 export function parseGpx(xmlText) {
@@ -159,7 +159,16 @@ export function parseGpx(xmlText) {
     wp.arrivalTime = timeJstStr[best];
   }
 
-  return { track, waypoints: uniq };
+  // 山行タイトル: メタデータ名 → トラック名 の順で拾う
+  let title = '';
+  const metadata = doc.getElementsByTagNameNS('*', 'metadata')[0];
+  if (metadata) title = childText(metadata, 'name') || '';
+  if (!title) {
+    const trk = doc.getElementsByTagNameNS('*', 'trk')[0];
+    if (trk) title = childText(trk, 'name') || '';
+  }
+
+  return { track, waypoints: uniq, title };
 }
 
 /**

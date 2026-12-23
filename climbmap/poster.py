@@ -72,7 +72,7 @@ ELEV_CMAP = LinearSegmentedColormap.from_list(
 class PosterSettings:
     theme: str = "topo"                 # topo / night / photo
     size: str = "1920x1080"             # SIZE_PRESETS のキー
-    title: str = ""                     # 空なら最高点スポット名を使う
+    title: str = ""                     # 空ならGPXタイトル→最高点スポット名
     angle_deg: float = 0.0              # 軌跡全体の回転（オーバーレイ版と共通）
     background_image: str | None = None  # photoテーマの背景写真パス
     show_profile: bool = True
@@ -196,7 +196,8 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
             fill=False, edgecolor=theme["frame"], linewidth=2, zorder=3))
 
     # --- ヘッダー（タイトル・日付・方位） ---
-    title = settings.title or (summit.name if summit else "登山マップ")
+    title = settings.title or getattr(data, "title", "") \
+        or (summit.name if summit else "登山マップ")
     date_str = ""
     if track["time"].notna().any():
         first = track["time"].dropna().iloc[0]

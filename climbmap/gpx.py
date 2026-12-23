@@ -64,6 +64,7 @@ class GpxData:
 
     track: pd.DataFrame  # columns: latitude, longitude, elevation, time, time_jst_str
     waypoints: list[Waypoint] = field(default_factory=list)
+    title: str = ""  # GPXのメタデータ／トラック名（山行タイトル。無ければ空）
 
 
 def _clean_spot_name(name: str) -> str:
@@ -146,7 +147,15 @@ def parse_gpx(gpx_path: str) -> GpxData:
                 (df["longitude"] - wp.lon) ** 2).pow(0.5)
         wp.arrival_time = df.loc[dist.idxmin(), "time_jst_str"]
 
-    return GpxData(track=df, waypoints=waypoints)
+    # 山行タイトル: メタデータ名 → トラック名 の順で拾う
+    title = (getattr(gpx, "name", None) or "").strip()
+    if not title:
+        for track in gpx.tracks:
+            if getattr(track, "name", None):
+                title = track.name.strip()
+                break
+
+    return GpxData(track=df, waypoints=waypoints, title=title)
 
 
 def format_waypoint_times(waypoints: list[Waypoint]) -> str:

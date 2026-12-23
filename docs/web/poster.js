@@ -276,7 +276,7 @@ export function drawPoster(canvas, data, opts = {}) {
   }
 
   // ヘッダー（タイトルは空欄なら最高点のスポット名）
-  const title = opts.title || (summit ? summit.name : '登山マップ');
+  const title = opts.title || data.title || (summit ? summit.name : '登山マップ');
   ctx.fillStyle = theme.title;
   ctx.font = `bold ${portrait ? 80 : 90}px ${FONT}`;
   ctx.textAlign = 'left';
