@@ -96,12 +96,29 @@ YAMAPのチェックポイントを貼り付けてから、地図ができるま
 軌跡・地名ラベル・各スポットの到着時刻（JST）が表示されます。
 回転・表示範囲・ラベル位置を調整して保存してください。
 
-## インストール（venv使用）
+## インストール
+
+### Windows（exeをダウンロード・おすすめ）
+
+Pythonのインストールは不要です。
+
+1. [リリースページ](https://github.com/masashi-bayman/make_climbMap/releases)から
+   `make_climbMap.exe` をダウンロード
+2. ダブルクリックで起動
+
+> **初回起動時の警告について**
+> 「WindowsによってPCが保護されました」と出ることがあります。
+> これはコードサイニング証明書（有料）を付けていないためで、
+> ウイルスが検出されたわけではありません。
+> 「詳細情報」→「実行」で起動できます。
+> 気になる場合は、下の手順でソースから動かしてください。
+
+### ソースから動かす（venv使用）
 
 Python 3.10 以上が必要です。依存パッケージは仮想環境（venv）に入れるため、
 システムのPython環境を汚しません。
 
-### Windows
+#### Windows
 
 ```bat
 git clone https://github.com/masashi-bayman/make_climbMap.git
@@ -117,7 +134,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### macOS / Linux
+#### macOS / Linux
 
 ```bash
 git clone https://github.com/masashi-bayman/make_climbMap.git
@@ -236,10 +253,13 @@ run.bat 山行データ.gpx
 make_climbMap/
 ├── main.py                 # 起動スクリプト
 ├── requirements.txt
+├── make_climbMap.spec      # exeのビルド設定（PyInstaller）
 ├── assets/
 │   ├── icon.png            # アプリアイコン（512px）
 │   └── icon.ico            # Windows用（16〜256pxのマルチサイズ）
-├── docs/
+├── docs/                   # ブラウザ版とREADME用の素材（GitHub Pagesの公開元）
+│   ├── index.html          # ブラウザ版のページ
+│   ├── web/                # ブラウザ版のJavaScript（地図描画も含む）
 │   ├── screenshot.png      # README用の画面
 │   ├── demo.gif            # README用の操作デモ
 │   ├── social-preview.png  # GitHubのSocial preview用（1280x640）
@@ -255,6 +275,18 @@ make_climbMap/
     ├── settings.py         # リンクURLなどの設定の保存・読み込み
     └── __main__.py         # python -m climbmap 用
 ```
+
+## 自分でexeをビルドする
+
+```bash
+pip install pyinstaller
+pyinstaller make_climbMap.spec
+```
+
+`dist/` に単体で動く実行ファイルが1つできます。
+
+GitHubの Actions タブから「Windowsのexeをビルド」を手動実行してもビルドできます。
+`v1.0.0` のようなタグをpushすると、ビルドしたexeがリリースに添付されます。
 
 ## 補足
 

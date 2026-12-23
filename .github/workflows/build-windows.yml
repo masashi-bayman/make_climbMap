@@ -1,0 +1,97 @@
+# Windows向けの実行ファイル（exe）を作る。
+#
+# 動くきっかけは2つ:
+#   - v1.0.0 のようなタグを push したとき → ビルドしてリリースに添付する
+#   - Actionsタブの「Run workflow」を押したとき → ビルドだけして成果物に残す
+#
+# 手元にWindowsが無くても、GitHubのWindowsマシンでビルドできる。
+
+name: Windowsのexeをビルド
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write      # リリースに添付するために必要
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: ソースを取得
+        uses: actions/checkout@v4
+
+      - name: Pythonを用意
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 依存をインストール
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: ビルド
+        run: pyinstaller --noconfirm --log-level WARN make_climbMap.spec
+
+      - name: できあがりを確認
+        shell: pwsh
+        run: |
+          $exe = "dist/make_climbMap.exe"
+          if (-not (Test-Path $exe)) {
+            throw "exeができていません"
+          }
+          $item = Get-Item $exe
+          $mb = [math]::Round($item.Length / 1MB, 1)
+          Write-Host "サイズ: $mb MB"
+          # 小さすぎる場合は同梱に失敗している
+          if ($item.Length -lt 10MB) {
+            throw "exeが小さすぎます（$mb MB）。ライブラリの同梱に失敗している可能性があります"
+          }
+          # specで埋め込んだ情報が入っているか（プロパティが空欄だと配布時に不安を与える）
+          $info = $item.VersionInfo
+          Write-Host "製品名: $($info.ProductName)"
+          Write-Host "バージョン: $($info.ProductVersion)"
+          if ($info.ProductName -ne "make_climbMap") {
+            throw "バージョン情報が埋め込まれていません"
+          }
+
+      - name: 起動できるか確かめる
+        shell: pwsh
+        run: |
+          # GUIなので画面は見られないが、起動直後に落ちないことは確認できる
+          $p = Start-Process -FilePath "dist/make_climbMap.exe" -PassThru
+          Start-Sleep -Seconds 40
+          if ($p.HasExited) {
+            throw "起動直後に終了しました（終了コード $($p.ExitCode)）"
+          }
+          Write-Host "起動を確認しました"
+          Stop-Process -Id $p.Id -Force
+
+      - name: 成果物として残す
+        uses: actions/upload-artifact@v4
+        with:
+          name: make_climbMap-windows
+          path: dist/make_climbMap.exe
+          retention-days: 30
+
+      - name: リリースに添付
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/make_climbMap.exe --clobber
+          } else {
+            gh release create $tag dist/make_climbMap.exe `
+              --title "make_climbMap $tag" --generate-notes
+          }

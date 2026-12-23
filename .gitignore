@@ -6,5 +6,9 @@ venv/
 # アプリの出力フォルダ
 output_*/
 
+# PyInstallerのビルド結果
+build/
+dist/
+
 # 個人のGPXデータ
 *.gpx

@@ -41,8 +41,21 @@ SNAP_RATIO = 0.005
 # マーカー（青丸）をつかめる距離（ピクセル）
 MARKER_GRAB_PX = 14
 
-# アイコンなどの画像置き場（リポジトリ直下の assets/）
-ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
+def _assets_dir() -> Path:
+    """アイコンなどの画像置き場を返す。
+
+    通常はリポジトリ直下の assets/ を使う。PyInstaller で固めた実行
+    ファイルでは、同梱したファイルが起動時に一時フォルダへ展開され、
+    その場所が sys._MEIPASS に入るので、そちらを見る。
+    """
+    bundle_dir = getattr(sys, "_MEIPASS", None)
+    if bundle_dir:
+        return Path(bundle_dir) / "assets"
+    return Path(__file__).resolve().parent.parent / "assets"
+
+
+ASSETS_DIR = _assets_dir()
 
 # スポット一覧のチェック列の幅（見出しと行をそろえるため固定）
 COL_CHECK_PX = 34
