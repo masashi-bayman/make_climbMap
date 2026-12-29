@@ -102,6 +102,13 @@
     cursor: pointer;
   }
   button:hover:not(:disabled) { background: #F3F4F6; }
+  /* スポット一覧の削除ボタン（行の端に小さく置く） */
+  button.del {
+    padding: 2px 7px;
+    line-height: 1.2;
+    color: #9CA3AF;
+  }
+  button.del:hover { color: #B91C1C; border-color: #B91C1C; }
   button.primary {
     background: var(--orange);
     border-color: var(--orange);
@@ -316,19 +323,29 @@
 
     <div class="card">
       <h2>スポット</h2>
+      <div class="row" style="margin-bottom:8px">
+        <button id="add-spot-btn">＋ スポットを追加</button>
+        <button id="sort-spots-btn">時刻順に並べ替え</button>
+      </div>
       <table>
         <thead>
           <tr><th title="地図に表示">地図</th><th title="時刻テキストに掲載">時刻</th>
-              <th>スポット名</th><th>到着</th></tr>
+              <th>スポット名</th><th>到着</th><th></th></tr>
         </thead>
         <tbody id="spot-rows"></tbody>
       </table>
       <p id="spot-empty" class="muted">
-        スポットがありません。GPXを読み込んで、チェックポイントから作成してください。
+        スポットがありません。「＋ スポットを追加」で地図から足すか、
+        GPXを読み込んでチェックポイントから作成してください。
       </p>
       <p class="note">
         「地図」と「時刻」は別々に切り替えられます。同じ場所を2回通ったときに、
         マーカーは1つだけにして通過時刻は両方残す、といった使い方ができます。
+      </p>
+      <p class="note">
+        「＋ スポットを追加」を押してから地図をクリックすると、その場所に
+        スポットができます。位置は軌跡上に吸着し、到着時刻はそこを通った
+        時刻が入ります。
       </p>
     </div>
 

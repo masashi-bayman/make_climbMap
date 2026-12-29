@@ -3,6 +3,81 @@
 // 動画オーバーレイ用の透過PNG（render.js）とは別に、SNSやブログに
 // そのまま貼れる1枚絵を作る。背景は地図タイルを使わず、手続き生成の
 // 星空（ナイトテーマの背景）。種は山行ごとに変える。
+
+import { computeStats, formatDistance, formatDuration } from './stats.js';
+
+// 日本語が出る字体。render.js の LABEL_FONT と同じものを使う。
+const FONT = '"Hiragino Sans", "Yu Gothic", "Noto Sans JP", '
+           + '"IPAGothic", system-ui, sans-serif';
+
+/**
+ * 緯度経度を中心基準のメートル座標へ（poster.py の _project_m と同じ式）。
+ * 緯度で割った分だけ東西が縮むので、日本付近の約1.22倍の伸びが直る。
+ */
+function projectM(lat, lon) {
+  const lat0 = lat.reduce((a, b) => a + b, 0) / lat.length;
+  const lon0 = lon.reduce((a, b) => a + b, 0) / lon.length;
+  const k = Math.cos((lat0 * Math.PI) / 180) * 111320.0;
+  return {
+    xs: lon.map((v) => (v - lon0) * k),
+    ys: lat.map((v) => (v - lat0) * 110540.0),
+    lat0,
+    lon0,
+    kx: k,   // スポットを同じ座標系に置くときに使う
+  };
+}
+
+/** メートル座標を原点まわりに回す（poster.py の _rotate と同じ） */
+function rotate(xs, ys, angleDeg) {
+  if (!angleDeg) return [xs.slice(), ys.slice()];
+  const t = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(t);
+  const s = Math.sin(t);
+  return [
+    xs.map((x, i) => x * c - ys[i] * s),
+    xs.map((x, i) => x * s + ys[i] * c),
+  ];
+}
+
+export const SIZE_PRESETS = {
+  '1920x1080': [1920, 1080],   // YouTubeサムネ・16:9
+  '1080x1350': [1080, 1350],   // Instagram 4:5
+  '1080x1080': [1080, 1080],   // 正方形
+};
+
+// poster.py の THEMES と同じ色。キーだけ JS の書き方に合わせてある。
+export const THEMES = {
+  topo: {
+    bgTop: '#F7F2E4', bgBottom: '#EEE5CD',
+    title: '#3E3020', sub: '#78623C',
+    track: '#C63428', casing: '#FFFCF4', gradient: false,
+    labelFg: '#FFFFFF', labelBg: '#3E3020', labelAlpha: 0.92,
+    summitBg: '#C63428',
+    profile: '#C63428', profileFill: 'rgba(198,52,40,0.18)',
+    panel: '#FFFFFF',
+    frame: '#78623C',
+  },
+  night: {
+    bgTop: '#050A1A', bgBottom: '#16263F',
+    title: '#F0F7FF', sub: '#96BEEB',
+    track: '#FFA040', casing: '#060C1C', gradient: true,
+    labelFg: '#E6F5FF', labelBg: '#0A1830', labelAlpha: 0.88,
+    summitBg: '#78370A',
+    profile: '#FFAA50', profileFill: 'rgba(255,170,80,0.35)',
+    panel: '#0A1830',
+    frame: null,
+  },
+  photo: {
+    bgTop: '#4678AF', bgBottom: '#2A4058',
+    title: '#FFFFFF', sub: '#EBF2FA',
+    track: '#FFC440', casing: '#141E28', gradient: false,
+    labelFg: '#FFFFFF', labelBg: '#0F1926', labelAlpha: 0.88,
+    summitBg: '#AA4614',
+    profile: '#FFC440', profileFill: 'rgba(255,196,64,0.30)',
+    panel: '#0F1926',
+    frame: null,
+  },
+};
 function drawStars(ctx, w, h, seedText = '') {
   let seed = 7;
   for (const ch of seedText) seed = (seed * 31 + ch.codePointAt(0)) % 2147483648;

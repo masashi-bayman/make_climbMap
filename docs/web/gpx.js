@@ -146,17 +146,7 @@ export function parseGpx(xmlText) {
 
   // 各スポットの到着時刻 = 軌跡上で最も近いポイントの時刻
   for (const wp of uniq) {
-    let best = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < lat.length; i += 1) {
-      // Python版と同じユークリッド距離。最小が同値なら先に出た方を採る
-      const d = Math.hypot(lat[i] - wp.lat, lon[i] - wp.lon);
-      if (d < bestDist) {
-        bestDist = d;
-        best = i;
-      }
-    }
-    wp.arrivalTime = timeJstStr[best];
+    wp.arrivalTime = timeJstStr[nearestTrackIndex(track, wp.lat, wp.lon)];
   }
 
   // 山行タイトル: メタデータ名 → トラック名 の順で拾う
@@ -169,6 +159,59 @@ export function parseGpx(xmlText) {
   }
 
   return { track, waypoints: uniq, title };
+}
+
+/**
+ * 軌跡上で指定座標に最も近い点の添字を返す。
+ * Python版と同じユークリッド距離。最小が同値なら先に出た方を採る。
+ */
+export function nearestTrackIndex(track, lat, lon) {
+  let best = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < track.lat.length; i += 1) {
+    const d = Math.hypot(track.lat[i] - lat, track.lon[i] - lon);
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/**
+ * 地図上の指定位置にスポットを作る（手動追加用）。
+ * 座標は軌跡上の最も近い点に吸着させる。こうすると到着時刻が実際に
+ * 通った時刻になり、マーカーも軌跡の上に乗る。
+ */
+export function makeWaypointAt(data, lat, lon, name) {
+  const i = nearestTrackIndex(data.track, lat, lon);
+  return new Waypoint({
+    name,
+    lat: data.track.lat[i],
+    lon: data.track.lon[i],
+    arrivalTime: data.track.timeJstStr[i],
+  });
+}
+
+/**
+ * 到着時刻の早い順に並べたときの、元の添字の並びを返す。
+ * 時刻が無いスポットは末尾。添字を返すのは、呼び出し側がラベル位置の
+ * 対応もつけ直せるようにするため。
+ */
+export function sortByArrival(waypoints) {
+  return waypoints
+    .map((wp, i) => i)
+    .sort((a, b) => {
+      const wa = waypoints[a];
+      const wb = waypoints[b];
+      const ea = wa.arrivalTime === '' ? 1 : 0;
+      const eb = wb.arrivalTime === '' ? 1 : 0;
+      if (ea !== eb) return ea - eb;
+      if (wa.arrivalTime !== wb.arrivalTime) {
+        return wa.arrivalTime < wb.arrivalTime ? -1 : 1;
+      }
+      return a - b;
+    });
 }
 
 /**

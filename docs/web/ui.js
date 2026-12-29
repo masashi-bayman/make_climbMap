@@ -1,6 +1,8 @@
 // お試しページの画面制御
 
-import { parseGpx, formatWaypointTimes } from './gpx.js';
+import {
+  parseGpx, formatWaypointTimes, makeWaypointAt, sortByArrival,
+} from './gpx.js';
 import { parseCheckpoints, buildWaypoints } from './yamap.js';
 import { rotatePoints } from './geometry.js';
 import {
@@ -22,6 +24,7 @@ const state = {
   layout: null,
   drag: null,
   posterBgImage: null,   // ポスター版フォトテーマの背景写真
+  addingSpot: false,     // スポット追加のクリック待ち中か
 };
 
 const $ = (id) => document.getElementById(id);
@@ -159,6 +162,13 @@ function currentView() {
 function onPointerDown(ev) {
   if (!state.data || !state.layout) return;
   const px = toOutputPx(ev);
+
+  // クリック待ち中は、その場所にスポットを作る（ドラッグは始めない）
+  if (state.addingSpot) {
+    finishAddSpot(px);
+    return;
+  }
+
   $('preview').setPointerCapture(ev.pointerId);
 
   const edges = edgesAt(px);
@@ -270,6 +280,91 @@ function onWheel(ev) {
   redraw();
 }
 
+// --- スポットの手動追加・削除・並べ替え -----------------------------------
+
+function startAddSpot() {
+  if (!state.data) {
+    setStatus('先にGPXファイルを読み込んでください', 'warn');
+    return;
+  }
+  if (state.addingSpot) {   // もう一度押したら取り消し
+    cancelAddSpot();
+    return;
+  }
+  state.addingSpot = true;
+  $('add-spot-btn').textContent = '地図をクリック（取消はもう一度）';
+  $('preview').style.cursor = 'crosshair';
+  setStatus('スポットを置きたい場所を地図上でクリックしてください', 'info');
+}
+
+function cancelAddSpot() {
+  if (!state.addingSpot) return;
+  state.addingSpot = false;
+  $('add-spot-btn').textContent = '＋ スポットを追加';
+  $('preview').style.cursor = '';
+  setStatus('スポットの追加をやめました');
+}
+
+function finishAddSpot(px) {
+  cancelAddSpot();
+  const p = makeProjector(state.layout);
+  // クリック位置は回転後の座標なので、回転前に戻してから軌跡に吸着させる
+  const r = rotatePoints([p.invX(px.x)], [p.invY(px.y)],
+    -state.settings.angleDeg, state.layout.center);
+  const wp = makeWaypointAt(state.data, r.ys[0], r.xs[0], '新しいスポット');
+  state.data.waypoints.push(wp);
+
+  refreshAll();
+  // 名前をすぐ書き換えられるようにする。クリックの既定動作があとから
+  // フォーカスを移すので、それが済んでから当てる。
+  setTimeout(() => {
+    const input = $('spot-rows').querySelector('tr:last-child input.name');
+    if (input) { input.focus(); input.select(); }
+  }, 0);
+  const t = wp.arrivalTime ? wp.arrivalTime.slice(-8) : '--:--:--';
+  setStatus(`スポットを追加しました（到着 ${t}）。名前を入れてください`, 'ok');
+}
+
+/**
+ * labelPositions はスポットの添字で引いているため、削除や並べ替えの
+ * あとに直さないと、別のスポットのラベルが動いてしまう。
+ */
+function remapLabelPositions(oldToNew) {
+  const next = new Map();
+  state.labelPositions.forEach((pos, i) => {
+    if (oldToNew.has(i)) next.set(oldToNew.get(i), pos);
+  });
+  state.labelPositions = next;
+}
+
+function deleteSpot(index) {
+  const name = state.data.waypoints[index].name;
+  state.data.waypoints.splice(index, 1);
+
+  const oldToNew = new Map();
+  for (let i = 0; i < state.data.waypoints.length + 1; i += 1) {
+    if (i < index) oldToNew.set(i, i);
+    else if (i > index) oldToNew.set(i, i - 1);
+  }
+  remapLabelPositions(oldToNew);
+
+  refreshAll();
+  setStatus(`「${name}」を削除しました`, 'ok');
+}
+
+function sortSpots() {
+  if (!state.data || state.data.waypoints.length < 2) return;
+  const order = sortByArrival(state.data.waypoints);
+  if (order.every((v, i) => v === i)) {
+    setStatus('すでに到着時刻の順に並んでいます');
+    return;
+  }
+  state.data.waypoints = order.map((i) => state.data.waypoints[i]);
+  remapLabelPositions(new Map(order.map((old, now) => [old, now])));
+  refreshAll();
+  setStatus('スポットを到着時刻の順に並べ替えました', 'ok');
+}
+
 // --- スポット一覧 ---------------------------------------------------------
 
 function renderSpots() {
@@ -317,7 +412,16 @@ function renderSpots() {
     timeTd.className = 'time';
     timeTd.textContent = wp.arrivalTime ? wp.arrivalTime.slice(-8) : '--:--:--';
 
-    tr.append(mapTd, textTd, nameTd, timeTd);
+    const delTd = document.createElement('td');
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = '×';
+    delBtn.className = 'del';
+    delBtn.title = 'このスポットを削除する';
+    delBtn.addEventListener('click', () => deleteSpot(i));
+    delTd.appendChild(delBtn);
+
+    tr.append(mapTd, textTd, nameTd, timeTd, delTd);
     tr.dataset.index = String(i);
     tbody.appendChild(tr);
   });
@@ -338,6 +442,7 @@ function refreshAll() {
 async function loadGpxFile(file) {
   try {
     const text = await file.text();
+    cancelAddSpot();
     state.data = parseGpx(text);
     state.labelPositions.clear();
     state.settings = defaultSettings();
@@ -409,6 +514,7 @@ function doParse() {
 
 function doApply() {
   if (!state.pending) return;
+  cancelAddSpot();
   state.data.waypoints = state.pending.waypoints;
   state.pending = null;
   state.labelPositions.clear();
@@ -512,6 +618,9 @@ function init() {
     const file = e.dataTransfer && e.dataTransfer.files[0];
     if (file) loadGpxFile(file);
   });
+
+  $('add-spot-btn').addEventListener('click', startAddSpot);
+  $('sort-spots-btn').addEventListener('click', sortSpots);
 
   $('parse-btn').addEventListener('click', doParse);
   $('apply-btn').addEventListener('click', doApply);
