@@ -9,7 +9,19 @@ YouTubeの縦動画（720x1280相当）の右側に重ねる用途を想定し�
 
 > **[▶ ブラウザで試す](https://masashi-bayman.github.io/make_climbMap/)**
 > — インストール不要。GPXはブラウザの中だけで処理され、どこにも送信されません。
-> 透過PNGの書き出しまでそのまま使えます。
+> 透過PNGとポスターの書き出し、スポットの手動追加、
+> **軌跡アニメーションの再生**までそのまま使えます。
+>
+> デスクトップ版とブラウザ版の違いは次のとおりです。
+>
+> | | ブラウザ版 | デスクトップ版 |
+> | --- | --- | --- |
+> | 透過PNG・ポスター | ○ | ○ |
+> | スポットの追加・削除・並べ替え | ○ | ○ |
+> | アニメーションの再生 | ○ | ○（書き出して確認） |
+> | アニメーションの保存 | WebMのみ（背景つき） | MP4・WebM・GIF・連番PNG |
+> | 透過のままのアニメーション | × | ○（GIF・連番PNG・WebM） |
+> | 保存先の記憶・フォルダを開く | × | ○ |
 
 ![使い方のデモ](docs/demo.gif)
 
@@ -286,7 +298,9 @@ make_climbMap/
 │   └── icon.ico            # Windows用（16〜256pxのマルチサイズ）
 ├── docs/                   # ブラウザ版とREADME用の素材（GitHub Pagesの公開元）
 │   ├── index.html          # ブラウザ版のページ
-│   ├── web/                # ブラウザ版のJavaScript（地図描画も含む）
+│   ├── web/                # ブラウザ版のJavaScript
+│   │                       #   gpx / render / poster / stats / animation / yamap
+│   │                       #   （climbmap/ の同名モジュールの移植）
 │   ├── screenshot.png      # README用の画面
 │   ├── demo.gif            # README用の操作デモ
 │   ├── social-preview.png  # GitHubのSocial preview用（1280x640）

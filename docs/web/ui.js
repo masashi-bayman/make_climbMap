@@ -10,6 +10,7 @@ import {
   measureLabel, exportPngBlob, outputSize,
 } from './render.js';
 import { drawPoster, exportPosterBlob } from './poster.js';
+import { TrackAnimation, recordWebm } from './animation.js';
 
 // デスクトップ版と同じ操作感にするための定数
 const SNAP_RATIO = 0.005;     // マーカーの真上に近づいたらX座標をスナップ
@@ -25,6 +26,7 @@ const state = {
   drag: null,
   posterBgImage: null,   // ポスター版フォトテーマの背景写真
   addingSpot: false,     // スポット追加のクリック待ち中か
+  playing: null,         // アニメーション再生中の状態
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +49,8 @@ function setStep(n) {
 
 function redraw() {
   if (!state.data) return;
+  // 地図を描き直す場面（ドラッグ・回転・スポット編集）では再生を止める
+  stopPlay();
   const canvas = $('preview');
   state.layout = computeLayout(state.data, state.settings, state.labelPositions);
 
@@ -280,6 +284,111 @@ function onWheel(ev) {
   redraw();
 }
 
+// --- 保存の共通処理 -------------------------------------------------------
+
+/** 日時をファイル名に使う形で返す（YYYYMMDD_HHMMSS） */
+function stamp() {
+  const now = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}`
+       + `_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+}
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// --- アニメーション -------------------------------------------------------
+
+function animSettings() {
+  const d = Number($('anim-duration').value);
+  return {
+    durationSec: Number.isFinite(d) ? Math.max(3, Math.min(120, d)) : 12,
+    fps: Number($('anim-fps').value),
+    showClock: $('anim-clock').checked,
+  };
+}
+
+function makeAnimation() {
+  return new TrackAnimation(state.data, state.layout, animSettings());
+}
+
+/**
+ * 再生を止める。画面を元に戻すのは呼び出し側（redraw）の役目にしてある。
+ * ここで redraw を呼ぶと、redraw 側の停止処理と呼び合ってしまうため。
+ */
+function stopPlay(message) {
+  if (!state.playing) return;
+  cancelAnimationFrame(state.playing.raf);
+  state.playing = null;
+  $('anim-play').textContent = '▶ 再生';
+  if (message) setStatus(message);
+}
+
+function togglePlay() {
+  if (state.playing) {
+    stopPlay('再生を止めました');
+    redraw();
+    return;
+  }
+  if (!state.data || !state.layout) return;
+
+  const animation = makeAnimation();
+  const canvas = $('preview');
+  const ctx = canvas.getContext('2d');
+  const startedAt = performance.now();
+  const totalMs = (animation.totalFrames / animation.anim.fps) * 1000;
+
+  $('anim-play').textContent = '■ 停止';
+  setStatus('再生中…', 'info');
+
+  const tick = (now) => {
+    // 実時間で進める。描画が間に合わなくてもコマを飛ばすだけで、
+    // 全体の長さは指定どおりになる。
+    const t = Math.min((now - startedAt) / totalMs, 1);
+    const frame = Math.min(Math.round(t * (animation.totalFrames - 1)),
+      animation.totalFrames - 1);
+    animation.drawFrame(ctx, frame, state.settings.previewBackground);
+    if (t >= 1) {
+      stopPlay('再生が終わりました');
+      redraw();
+      return;
+    }
+    state.playing.raf = requestAnimationFrame(tick);
+  };
+  state.playing = { raf: requestAnimationFrame(tick) };
+}
+
+async function saveAnimation() {
+  if (!state.data || !state.layout) return;
+  stopPlay();
+  const btn = $('anim-save');
+  btn.disabled = true;
+  const label = btn.textContent;
+  try {
+    const animation = makeAnimation();
+    const blob = await recordWebm(animation, {
+      background: state.settings.previewBackground === 'transparent'
+        ? 'dark' : state.settings.previewBackground,
+      onProgress: (done, total) => {
+        btn.textContent = `書き出し中… ${done}/${total}`;
+      },
+    });
+    downloadBlob(blob, `climbmap_animation_${stamp()}.webm`);
+    setStatus(`アニメーションを保存しました（${Math.round(blob.size / 1024)} KB）`, 'ok');
+  } catch (e) {
+    setStatus(`書き出しに失敗しました: ${e.message}`, 'error');
+  } finally {
+    btn.textContent = label;
+    btn.disabled = false;
+  }
+}
+
 // --- スポットの手動追加・削除・並べ替え -----------------------------------
 
 function startAddSpot() {
@@ -455,6 +564,8 @@ async function loadGpxFile(file) {
     $('parse-btn').disabled = false;
     $('save-btn').disabled = false;
     $('poster-btn').disabled = false;
+    $('anim-play').disabled = false;
+    $('anim-save').disabled = false;
 
     const n = state.data.waypoints.length;
     refreshAll();
@@ -621,6 +732,8 @@ function init() {
 
   $('add-spot-btn').addEventListener('click', startAddSpot);
   $('sort-spots-btn').addEventListener('click', sortSpots);
+  $('anim-play').addEventListener('click', togglePlay);
+  $('anim-save').addEventListener('click', saveAnimation);
 
   $('parse-btn').addEventListener('click', doParse);
   $('apply-btn').addEventListener('click', doApply);

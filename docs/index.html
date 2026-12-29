@@ -293,6 +293,36 @@
                        border:1px solid var(--border); border-radius:8px"></canvas>
       </div>
     </div>
+
+    <div class="card">
+      <h2>アニメーション</h2>
+      <p class="note" style="margin-top:0">
+        軌跡が時間に沿って描かれていく様子を再生します。点の数ではなく
+        <strong>時刻</strong>で進むので、休憩で止まっていた時間は先端も
+        その場に留まります。上のプレビューで整えた回転・表示範囲・
+        ラベル位置がそのまま使われます。
+      </p>
+      <div class="row">
+        <label class="muted">長さ
+          <input id="anim-duration" type="number" min="3" max="120" value="12"
+                 style="font:inherit; width:58px; padding:5px">秒</label>
+        <label class="muted">fps
+          <select id="anim-fps" style="font:inherit; padding:5px">
+            <option>15</option><option>24</option><option selected>30</option>
+          </select></label>
+        <label class="muted">
+          <input id="anim-clock" type="checkbox" checked>時刻を表示</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="anim-play" disabled>▶ 再生</button>
+        <button id="anim-save" disabled>WebMを保存</button>
+      </div>
+      <p class="note">
+        ブラウザから保存できるのは<strong>背景つきのWebM</strong>です。
+        背景が透けたまま欲しい場合や、MP4・GIF・連番PNGが要る場合は
+        デスクトップ版を使ってください。
+      </p>
+    </div>
   </section>
 
   <section style="display:grid; gap:16px;">

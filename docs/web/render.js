@@ -202,11 +202,14 @@ export function drawMap(ctx, layout, opts = {}) {
   ctx.rect(PAD, PAD, boxW, boxH);
   ctx.clip();
 
-  // 軌跡
+  // 軌跡。アニメーションのときは途中までの座標が渡される。
+  const anim = opts.anim || null;
+  const xs = anim ? anim.xs : layout.xs;
+  const ys = anim ? anim.ys : layout.ys;
   ctx.beginPath();
-  for (let i = 0; i < layout.xs.length; i += 1) {
-    const x = p.x(layout.xs[i]);
-    const y = p.y(layout.ys[i]);
+  for (let i = 0; i < xs.length; i += 1) {
+    const x = p.x(xs[i]);
+    const y = p.y(ys[i]);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
   ctx.strokeStyle = COLORS.track;
@@ -215,13 +218,18 @@ export function drawMap(ctx, layout, opts = {}) {
   ctx.lineCap = 'round';
   ctx.stroke();
 
+  // アニメーション中は、到着時刻になったスポットだけを出す
+  const labels = anim
+    ? layout.labels.filter((l) => anim.visible.has(l.index))
+    : layout.labels;
+
   // 引き出し線 → マーカー → ラベルの順に重ねる
   // 破線の端は角（butt）にする。丸にすると隙間が埋まって実線に見えてしまう。
   ctx.lineCap = 'butt';
   ctx.setLineDash([3.7 * PT, 1.6 * PT]);   // matplotlib の "--" 相当
   ctx.strokeStyle = COLORS.leader;
   ctx.lineWidth = 1 * PT;
-  for (const l of layout.labels) {
+  for (const l of labels) {
     ctx.beginPath();
     ctx.moveTo(p.x(l.anchorX), p.y(l.anchorY));
     ctx.lineTo(p.x(l.labelX), p.y(l.labelY));
@@ -229,7 +237,7 @@ export function drawMap(ctx, layout, opts = {}) {
   }
   ctx.setLineDash([]);
 
-  for (const l of layout.labels) {
+  for (const l of labels) {
     // scatter(s=200) は面積なので直径は sqrt(200) ポイント
     const r = (Math.sqrt(200) / 2) * PT;
     ctx.beginPath();
@@ -241,7 +249,19 @@ export function drawMap(ctx, layout, opts = {}) {
     ctx.stroke();
   }
 
-  for (const l of layout.labels) {
+  // 先端の印。描き終わったら消して、静止画と同じ見た目で終わる。
+  if (anim && anim.head) {
+    ctx.beginPath();
+    ctx.arc(p.x(anim.head[0]), p.y(anim.head[1]), (Math.sqrt(90) / 2) * PT,
+            0, Math.PI * 2);
+    ctx.fillStyle = COLORS.track;
+    ctx.fill();
+    ctx.strokeStyle = '#696969';
+    ctx.lineWidth = 1.5 * PT;
+    ctx.stroke();
+  }
+
+  for (const l of labels) {
     drawLabel(ctx, p.x(l.labelX), p.y(l.labelY), l.name);
   }
 
@@ -249,11 +269,43 @@ export function drawMap(ctx, layout, opts = {}) {
 
   ctx.restore();
 
+  // 現在時刻（箱の右上）
+  if (anim && anim.clock) drawClock(ctx, layout, anim.clock);
+
   // 方位記号は箱の内側に固定で描く（クリップの外でも内側に収まる）
   if (layout.showCompass) drawCompass(ctx, layout);
 }
 
 /** ラベル（オレンジ文字＋黒い角丸の下地）。ha=center / va=bottom */
+/**
+ * アニメーション中の現在時刻を箱の右上に描く。
+ * animation.py の clock（fontsize=15, 黒地 alpha 0.55）と同じ見た目。
+ */
+function drawClock(ctx, layout, text) {
+  const pad = 0.35 * 15 * PT;           // matplotlib の boxstyle pad と同じ割合
+  ctx.font = `bold ${15 * PT}px ${LABEL_FONT}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  const m = ctx.measureText(text);
+  // 箱の高さは字の形ではなく書体の高さで決める（matplotlib と同じ）。
+  // 字形で測ると「14:05」のように背の低い字ばかりのとき箱が縮んでしまう。
+  const ascent = m.fontBoundingBoxAscent || 15 * PT * 0.9;
+  const descent = m.fontBoundingBoxDescent || 15 * PT * 0.25;
+
+  // Axes座標 (0.97, 0.985) は「文字」の右上。箱はそこから余白分はみ出す。
+  const textRight = PAD + layout.boxW * 0.97;
+  const textTop = PAD + layout.boxH * (1 - 0.985);
+  const w = m.width + pad * 2;
+  const h = ascent + descent + pad * 2;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath();
+  ctx.roundRect(textRight + pad - w, textTop - pad, w, h, pad);
+  ctx.fill();
+  ctx.fillStyle = COLORS.track;
+  ctx.fillText(text, textRight - m.width, textTop + ascent);
+}
+
 function drawLabel(ctx, cx, bottomY, text) {
   const m = measureLabel(ctx, text);
   const bx = cx - m.width / 2;
