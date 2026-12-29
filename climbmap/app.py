@@ -12,8 +12,10 @@
 """
 
 import os
+import queue
 import subprocess
 import sys
+import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +30,7 @@ matplotlib.use("Agg")  # Tkへの描画は FigureCanvasTkAgg 経由で行う
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from . import theme
+from .animation import AnimationSettings, TrackAnimation, find_ffmpeg
 from .fonts import setup_japanese_font
 from .gpx import (GpxData, format_waypoint_times, make_waypoint_at, parse_gpx,
                   sort_by_arrival)
@@ -158,6 +161,11 @@ class ClimbMapApp:
         self.arrow_angle_var = tk.StringVar(master=root, value="0")
         # ポスター版（1枚絵）の設定
         self.output_mode_var = tk.StringVar(master=root, value="overlay")
+        self.anim_duration_var = tk.StringVar(master=root, value="12")
+        self.anim_fps_var = tk.StringVar(master=root, value="30")
+        self.anim_format_var = tk.StringVar(master=root, value="MP4（黒背景）")
+        self.anim_clock_var = tk.BooleanVar(master=root, value=True)
+        self._anim_running = False
         self.poster_theme_var = tk.StringVar(master=root, value="地形図風")
         self.poster_size_var = tk.StringVar(master=root, value="1920x1080")
         self.poster_title_var = tk.StringVar(master=root, value="")
@@ -520,8 +528,9 @@ class ClimbMapApp:
 
         ttk.Label(tab, text="保存", style="Heading.TLabel",
                   background=theme.CARD).pack(anchor="w")
+        # 3つ横並びにすると幅に収まらないので2行に分ける
         mode_row = ttk.Frame(tab, style="Card.TFrame")
-        mode_row.pack(anchor="w", pady=(4, 6))
+        mode_row.pack(anchor="w", pady=(4, 0))
         ttk.Radiobutton(mode_row, text="透過PNG＋時刻テキスト",
                         variable=self.output_mode_var, value="overlay",
                         command=self._on_output_mode_change,
@@ -530,6 +539,12 @@ class ClimbMapApp:
                         variable=self.output_mode_var, value="poster",
                         command=self._on_output_mode_change,
                         ).pack(side="left", padx=(12, 0))
+        mode_row2 = ttk.Frame(tab, style="Card.TFrame")
+        mode_row2.pack(anchor="w", pady=(0, 6))
+        ttk.Radiobutton(mode_row2, text="アニメーション（動画）",
+                        variable=self.output_mode_var, value="anim",
+                        command=self._on_output_mode_change,
+                        ).pack(side="left")
 
         # 透過PNG＋時刻テキスト（既定）
         self.frame_overlay = ttk.Frame(tab, style="Card.TFrame")
@@ -591,6 +606,46 @@ class ClimbMapApp:
                     self.poster_title_var):
             var.trace_add("write", lambda *a: self._schedule_poster_preview())
 
+        # アニメーション（軌跡が時間に沿って描かれる動画）
+        self.frame_anim = ttk.Frame(tab, style="Card.TFrame")
+        ttk.Label(self.frame_anim, style="CardMuted.TLabel",
+                  justify="left", wraplength=330,
+                  text="軌跡が時間に沿って描かれていく動画を保存します。"
+                       "休憩で止まっていた時間もそのまま出ます。"
+                       "今のプレビュー（回転・表示範囲・ラベル位置）が"
+                       "そのまま使われます。"
+                  ).pack(anchor="w", pady=(0, 6))
+
+        arow = ttk.Frame(self.frame_anim, style="Card.TFrame")
+        arow.pack(anchor="w", pady=(0, 6))
+        ttk.Label(arow, text="長さ", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 4))
+        ttk.Spinbox(arow, from_=3, to=120, width=4, increment=1,
+                    textvariable=self.anim_duration_var).pack(side="left")
+        ttk.Label(arow, text="秒", style="CardMuted.TLabel").pack(
+            side="left", padx=(2, 10))
+        ttk.Label(arow, text="形式", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 4))
+        ttk.Combobox(arow, textvariable=self.anim_format_var, width=12,
+                     state="readonly",
+                     values=("MP4（黒背景）", "連番PNG（透過）",
+                             "WebM（透過）", "GIF")).pack(side="left")
+
+        arow2 = ttk.Frame(self.frame_anim, style="Card.TFrame")
+        arow2.pack(anchor="w", pady=(0, 6))
+        ttk.Checkbutton(arow2, text="時刻を表示",
+                        variable=self.anim_clock_var).pack(side="left")
+        ttk.Label(arow2, text="fps", style="CardMuted.TLabel").pack(
+            side="left", padx=(12, 4))
+        ttk.Combobox(arow2, textvariable=self.anim_fps_var, width=4,
+                     state="readonly",
+                     values=("15", "24", "30")).pack(side="left")
+
+        self.lbl_anim_note = ttk.Label(
+            self.frame_anim, style="CardMuted.TLabel",
+            justify="left", wraplength=330, text="")
+        self.lbl_anim_note.pack(anchor="w")
+
         self.btn_save_output = ttk.Button(
             tab, text="保存", style="Primary.TButton",
             command=self.save_selected_output, state="disabled")
@@ -627,20 +682,42 @@ class ClimbMapApp:
 
     def _on_output_mode_change(self):
         """保存形式の切替。選んだ方の設定欄だけ出す。"""
-        if self.output_mode_var.get() == "poster":
-            self.frame_overlay.pack_forget()
+        mode = self.output_mode_var.get()
+        for frame in (self.frame_overlay, self.frame_poster, self.frame_anim):
+            frame.pack_forget()
+
+        if mode == "poster":
             self.frame_poster.pack(anchor="w", fill="x",
                                    before=self.btn_save_output)
             self._schedule_poster_preview()
+        elif mode == "anim":
+            self.frame_anim.pack(anchor="w", fill="x",
+                                 before=self.btn_save_output)
+            self._update_anim_note()
         else:
-            self.frame_poster.pack_forget()
             self.frame_overlay.pack(anchor="w", fill="x",
                                     before=self.btn_save_output)
 
+    def _update_anim_note(self):
+        """動画が書き出せる環境かを案内する"""
+        if find_ffmpeg() is not None:
+            self.lbl_anim_note.configure(text="")
+            return
+        # ffmpeg が無くても GIF と連番PNG は書き出せるので、そちらに誘導する
+        if self.anim_format_var.get() in ("MP4（黒背景）", "WebM（透過）"):
+            self.anim_format_var.set("GIF")
+        self.lbl_anim_note.configure(
+            text="※ この環境には ffmpeg が無いため、MP4・WebM は"
+                 "書き出せません。GIF と連番PNG はそのまま保存できます"
+                 "（どちらも背景は透過のままです）。")
+
     def save_selected_output(self):
         """選んでいる形式で保存する。"""
-        if self.output_mode_var.get() == "poster":
+        mode = self.output_mode_var.get()
+        if mode == "poster":
             self.save_poster_image()
+        elif mode == "anim":
+            self.save_animation()
         else:
             self.save_outputs()
 
@@ -1674,6 +1751,123 @@ class ClimbMapApp:
         self.lbl_saved_path.config(text=img_path)
         self._update_step_bar()
         self.set_status(f"保存しました: {os.path.basename(img_path)}", "ok")
+
+    # --- アニメーション ---
+
+    def save_animation(self):
+        """軌跡が時間に沿って描かれる動画を書き出す。
+
+        書き出しには数十秒かかるので、別スレッドで走らせて画面が
+        固まらないようにする。Tkinter は他スレッドから触れないので、
+        進み具合の表示は root.after で本来のスレッドに戻してから行う。
+        """
+        if self.gpx_data is None:
+            messagebox.showinfo("情報", "先にGPXファイルを開いてください")
+            return
+        if self._anim_running:
+            return
+
+        exts = {"MP4（黒背景）": ".mp4", "連番PNG（透過）": ".png",
+                "WebM（透過）": ".webm", "GIF": ".gif"}
+        ext = exts.get(self.anim_format_var.get(), ".mp4")
+
+        if ext in (".mp4", ".webm") and find_ffmpeg() is None:
+            messagebox.showinfo(
+                "情報",
+                "MP4・WebM の書き出しには ffmpeg が必要ですが、"
+                "見つかりませんでした。\n"
+                "「GIF」か「連番PNG（透過）」なら、そのまま書き出せます。")
+            return
+
+        try:
+            duration = max(3.0, min(120.0, float(self.anim_duration_var.get())))
+            fps = int(self.anim_fps_var.get())
+        except ValueError:
+            messagebox.showinfo("情報", "長さは数字で入れてください")
+            return
+
+        base_dir = os.path.dirname(os.path.abspath(self.gpx_path))
+        output_dir = os.path.join(
+            base_dir, f"output_{datetime.now().strftime('%Y%m%d')}")
+        os.makedirs(output_dir, exist_ok=True)
+        now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(output_dir, f"animation_{now_str}{ext}")
+
+        anim = AnimationSettings(
+            duration_sec=duration, fps=fps,
+            show_clock=self.anim_clock_var.get())
+
+        # 今のプレビューと同じ見え方にする（表示範囲・ラベル位置を引き継ぐ）
+        try:
+            settings = self._current_settings()
+        except (tk.TclError, ValueError):
+            messagebox.showerror("エラー", "回転は数値で指定してください")
+            return
+        label_positions = dict(self.label_positions)
+
+        self._anim_running = True
+        self.btn_save_output.config(state="disabled", text="書き出し中…")
+        self.set_status("アニメーションを書き出しています…", "info")
+
+        # 別スレッドから Tkinter を直接触ると固まることがあるので、
+        # 進み具合も結果もキューに入れるだけにして、画面の更新は
+        # 本来のスレッド側（_anim_poll）でまとめて行う。
+        self._anim_queue = queue.Queue()
+
+        def report(done: int, total: int):
+            self._anim_queue.put(("progress", done, total))
+
+        def work():
+            try:
+                t = TrackAnimation(self.gpx_data, settings,
+                                   font=self.font_name,
+                                   label_positions=label_positions,
+                                   anim=anim)
+                path = t.save(out_path, progress=report)
+            except Exception as e:
+                self._anim_queue.put(("error", e))
+            else:
+                self._anim_queue.put(("done", path))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._anim_poll()
+
+    def _anim_poll(self):
+        """書き出しスレッドからの報せを受け取って画面に出す"""
+        last_progress = None
+        try:
+            while True:
+                msg = self._anim_queue.get_nowait()
+                if msg[0] == "progress":
+                    last_progress = msg
+                elif msg[0] == "done":
+                    self._anim_done(msg[1], None)
+                    return
+                else:
+                    self._anim_done(None, msg[1])
+                    return
+        except queue.Empty:
+            pass
+
+        if last_progress is not None:
+            _, done, total = last_progress
+            self.set_status(
+                f"アニメーションを書き出しています… {done}/{total} フレーム",
+                "info")
+        self.root.after(100, self._anim_poll)
+
+    def _anim_done(self, path: str | None, error: Exception | None):
+        """書き出しが終わったときの後始末（本来のスレッドで呼ぶ）"""
+        self._anim_running = False
+        self.btn_save_output.config(state="normal", text="保存")
+        if error is not None:
+            messagebox.showerror("エラー", f"書き出しに失敗しました\n{error}")
+            self.set_status("アニメーションの書き出しに失敗しました", "error")
+            return
+        self.last_saved_path = path
+        self.lbl_saved_path.config(text=path)
+        self._update_step_bar()
+        self.set_status(f"保存しました: {os.path.basename(path)}", "ok")
 
     def open_output_folder(self):
         """保存先フォルダをファイルマネージャで開く。

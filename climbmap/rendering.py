@@ -70,6 +70,10 @@ class MapRender:
     angle_deg: float = 0.0
     # プレビュー背景（市松）のAxes。保存時に取り除くために保持する。
     preview_ax: object = None
+    # 軌跡の線（アニメーションで少しずつ伸ばすために保持する）
+    track_line: object = None
+    # 回転後の軌跡座標（アニメーションで使う）
+    track_xy: tuple = ()
 
 
 def render_map(data: GpxData,
@@ -129,7 +133,8 @@ def render_map(data: GpxData,
     ax.add_patch(background)
 
     # 軌跡
-    ax.plot(xs_rot, ys_rot, color="white", linewidth=3, zorder=2)
+    track_line = ax.plot(xs_rot, ys_rot, color="white", linewidth=3,
+                         zorder=2)[0]
 
     ax.set_xlim(x_min_display, x_max_display)
     ax.set_ylim(y_min_display, y_max_display)
@@ -185,7 +190,8 @@ def render_map(data: GpxData,
 
     return MapRender(figure=fig, ax=ax, labels=labels,
                      center=center, angle_deg=settings.angle_deg,
-                     preview_ax=preview_ax)
+                     preview_ax=preview_ax, track_line=track_line,
+                     track_xy=(np.asarray(xs_rot), np.asarray(ys_rot)))
 
 
 def _draw_compass(ax, angle_deg: float):
