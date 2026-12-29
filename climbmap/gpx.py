@@ -85,6 +85,44 @@ def _merge_duplicates_first(waypoints: list[Waypoint],
     return uniq
 
 
+def nearest_track_index(track: pd.DataFrame, lat: float, lon: float):
+    """軌跡上で指定座標に最も近い点の添字を返す"""
+    dist = ((track["latitude"] - lat) ** 2 +
+            (track["longitude"] - lon) ** 2).pow(0.5)
+    return dist.idxmin()
+
+
+def make_waypoint_at(data: GpxData, lat: float, lon: float,
+                     name: str) -> Waypoint:
+    """地図上の指定位置にスポットを作る（手動追加用）。
+
+    座標は軌跡上の最も近い点に吸着させる。こうすると到着時刻が
+    実際に通った時刻になり、マーカーも軌跡の上に乗るので、
+    GPXから読み込んだスポットと同じ扱いになる。
+    """
+    row = data.track.loc[nearest_track_index(data.track, lat, lon)]
+    return Waypoint(
+        name=name,
+        lat=float(row["latitude"]),
+        lon=float(row["longitude"]),
+        arrival_time=row["time_jst_str"],
+    )
+
+
+def sort_by_arrival(waypoints: list[Waypoint]) -> list[int]:
+    """到着時刻の早い順に並べたときの、元の添字の並びを返す。
+
+    時刻が無いスポットは末尾に置き、その中では元の順序を保つ。
+    添字を返すのは、呼び出し側がラベル位置の対応も
+    つけ直せるようにするため。
+    """
+    return sorted(
+        range(len(waypoints)),
+        key=lambda i: (waypoints[i].arrival_time == "",
+                       waypoints[i].arrival_time, i),
+    )
+
+
 def parse_gpx(gpx_path: str) -> GpxData:
     """GPXファイルを解析して軌跡とウェイポイント（到着時刻付き）を返す。
 
@@ -142,9 +180,8 @@ def parse_gpx(gpx_path: str) -> GpxData:
 
     # 各スポットの到着時刻 = 軌跡上で最も近いポイントの時刻
     for wp in waypoints:
-        dist = ((df["latitude"] - wp.lat) ** 2 +
-                (df["longitude"] - wp.lon) ** 2).pow(0.5)
-        wp.arrival_time = df.loc[dist.idxmin(), "time_jst_str"]
+        wp.arrival_time = df.loc[
+            nearest_track_index(df, wp.lat, wp.lon), "time_jst_str"]
 
     return GpxData(track=df, waypoints=waypoints)
 

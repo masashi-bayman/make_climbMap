@@ -29,7 +29,8 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from . import theme
 from .fonts import setup_japanese_font
-from .gpx import GpxData, format_waypoint_times, parse_gpx
+from .gpx import (GpxData, format_waypoint_times, make_waypoint_at, parse_gpx,
+                  sort_by_arrival)
 from .geometry import rotate_points
 from .rendering import Arrow, RenderSettings, render_map, save_png
 from .settings import load_settings, save_settings
@@ -133,6 +134,8 @@ class ClimbMapApp:
         self.render = None                    # MapRender
         self.canvas_tk = None                 # FigureCanvasTkAgg
         self.label_positions: dict[int, tuple[float, float]] = {}
+        # スポット追加のクリック待ち中だけ、matplotlibの接続IDが入る
+        self._add_spot_cid = None
         self.spot_rows: list[dict] = []       # スポット一覧の行ウィジェット情報
         # 表示範囲 (x_min, x_max, y_min, y_max)。Noneなら自動
         self.view: tuple[float, float, float, float] | None = None
@@ -391,6 +394,16 @@ class ClimbMapApp:
     def _build_tab_spots(self):
         tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
         self.notebook.add(tab, text="スポット")
+
+        # 追加・並べ替えは使う頻度が高いので上段に置く
+        bar = ttk.Frame(tab, style="Card.TFrame")
+        bar.pack(side="top", fill="x", pady=(0, 6))
+        self.add_spot_btn = ttk.Button(
+            bar, text="＋ スポットを追加", style="Secondary.TButton",
+            command=self.start_add_spot)
+        self.add_spot_btn.pack(side="left")
+        ttk.Button(bar, text="時刻順に並べ替え", style="Tool.TButton",
+                   command=self.sort_spots_by_time).pack(side="left", padx=4)
 
         ttk.Button(tab, text="マーカー位置を全て戻す", style="Secondary.TButton",
                    command=self.reset_all_marker_positions
@@ -810,7 +823,8 @@ class ClimbMapApp:
             hint = ("GPXを開くとスポットがここに並びます。"
                     if self.gpx_data is None else
                     "スポットがありません。\n"
-                    "「YAMAPのチェックポイントから作成」で追加できます。")
+                    "「YAMAPのチェックポイントから作成」でまとめて作るか、\n"
+                    "「＋ スポットを追加」で地図から1つずつ追加できます。")
             ttk.Label(self.spot_list_frame, style="CardMuted.TLabel",
                       justify="left", text=hint).pack(anchor="w", pady=8)
             return
@@ -839,8 +853,13 @@ class ClimbMapApp:
                 command=lambda i=idx: self._on_spot_text_toggle(i)
             ).pack(expand=True)
 
-            # 時刻と「戻す」ボタンは、名前欄より先に場所を確保する。
+            # 時刻・削除・「戻す」は、名前欄より先に場所を確保する。
             # 名前欄は expand で残り幅を占めるため、後から詰めると押し出される。
+            # side="right" は先に詰めたものほど右端に来るので、×が一番右。
+            ttk.Button(row, text="×", width=2, style="Tool.TButton",
+                       command=lambda i=idx: self.delete_spot(i)
+                       ).pack(side="right", padx=(2, 0))
+
             time_str = wp.arrival_time[-8:] if wp.arrival_time else ""
             ttk.Label(row, text=time_str, width=9, anchor="e",
                       style="Card.TLabel").pack(side="right")
@@ -896,6 +915,114 @@ class ClimbMapApp:
         self.redraw()
         self._refresh_times_text()
 
+    # ===== スポットの追加・削除・並べ替え =====
+
+    def start_add_spot(self):
+        """地図をクリックしてスポットを追加する（クリック待ちに入る）"""
+        if self.render is None or self.gpx_data is None:
+            self.set_status("先にGPXを読み込んでください")
+            return
+        if self._add_spot_cid is not None:      # 二重に押されたら取り消す
+            self.cancel_add_spot()
+            return
+
+        canvas = self.render.figure.canvas
+        self.add_spot_btn.configure(text="追加をやめる")
+        self.set_status(
+            "地図上でスポットにしたい場所をクリックしてください"
+            "（軌跡の上に吸着します。もう一度ボタンを押すと取り消し）")
+
+        def on_click(event):
+            if event.inaxes is None:
+                return
+            if event.xdata is None or event.ydata is None:
+                return
+            self._finish_add_spot(event.xdata, event.ydata)
+
+        self._add_spot_cid = canvas.mpl_connect("button_press_event", on_click)
+
+    def cancel_add_spot(self):
+        """スポット追加のクリック待ちを解除する"""
+        if self._add_spot_cid is None:
+            return
+        if self.render is not None:
+            self.render.figure.canvas.mpl_disconnect(self._add_spot_cid)
+        self._add_spot_cid = None
+        self.add_spot_btn.configure(text="＋ スポットを追加")
+
+    def _finish_add_spot(self, x: float, y: float):
+        """クリックされた位置にスポットを作る。
+
+        x, y は回転後の座標なので、回転前に戻してから軌跡に吸着させる。
+        """
+        self.cancel_add_spot()
+        lons, lats, _ = rotate_points(
+            [x], [y], -self.render.angle_deg, center=self.render.center)
+
+        wp = make_waypoint_at(self.gpx_data, lats[0], lons[0], "新しいスポット")
+        self.gpx_data.waypoints.append(wp)
+        idx = len(self.gpx_data.waypoints) - 1
+
+        self._build_spot_list()
+        self._refresh_times_text()
+        self.redraw()
+
+        # 名前はすぐ打ち替えたいので、入力欄を選択状態にしておく
+        entry = self.spot_rows[idx]["entry"]
+        entry.focus_set()
+        entry.select_range(0, tk.END)
+
+        time_str = wp.arrival_time[-8:] if wp.arrival_time else "時刻なし"
+        self.set_status(
+            f"スポットを追加しました（到着 {time_str}）— 名前を入力してください")
+
+    def delete_spot(self, idx: int):
+        """スポットを1件消す"""
+        if self.gpx_data is None or idx >= len(self.gpx_data.waypoints):
+            return
+        name = self.gpx_data.waypoints[idx].name
+        del self.gpx_data.waypoints[idx]
+
+        # 消した位置より後ろは1つずつ前に詰まる
+        count = len(self.gpx_data.waypoints) + 1
+        self._remap_label_positions(
+            {i: (i if i < idx else i - 1) for i in range(count) if i != idx})
+
+        self._build_spot_list()
+        self._refresh_times_text()
+        self.redraw()
+        self.set_status(f"「{name}」を削除しました"
+                        "（GPXを開き直すと元に戻ります）")
+
+    def sort_spots_by_time(self):
+        """スポットを到着時刻の早い順に並べ替える"""
+        if self.gpx_data is None or not self.gpx_data.waypoints:
+            return
+        order = sort_by_arrival(self.gpx_data.waypoints)
+        if order == list(range(len(order))):
+            self.set_status("すでに時刻順に並んでいます")
+            return
+
+        self.gpx_data.waypoints = [self.gpx_data.waypoints[i] for i in order]
+        self._remap_label_positions({old: new for new, old in enumerate(order)})
+
+        self._build_spot_list()
+        self._refresh_times_text()
+        self.redraw()
+        self.set_status("スポットを到着時刻の順に並べ替えました")
+
+    def _remap_label_positions(self, old_to_new: dict[int, int]):
+        """スポットの並びが変わったとき、ラベル位置の対応をつけ直す。
+
+        label_positions はスポットの添字で引いているため、削除や
+        並べ替えのあとに直さないと、別のスポットのラベルが動いてしまう。
+        """
+        self.label_positions = {
+            old_to_new[i]: pos
+            for i, pos in self.label_positions.items()
+            if i in old_to_new
+        }
+
     def _refresh_times_text(self):
         if self.gpx_data is None:
             return
@@ -939,11 +1066,14 @@ class ClimbMapApp:
             messagebox.showerror("エラー", "回転は数値で指定してください")
             return
 
-        # 古いキャンバスへのドラッグ状態を引きずらない
+        # 古いキャンバスへのドラッグ状態を引きずらない。
+        # 再描画でキャンバスを作り直すため、スポット追加のクリック待ちも
+        # ここで解除する（接続先のキャンバスが消えてしまうため）。
         self._drag_item = None
         self._marker_item = None
         self._pan_start = None
         self._edge_drag = None
+        self.cancel_add_spot()
 
         self.render = render_map(
             self.gpx_data, settings,
@@ -1038,6 +1168,9 @@ class ClimbMapApp:
         if self.render is None:
             return
         if event.x is None or event.y is None:
+            return
+        # スポット追加のクリック待ち中は、ドラッグ操作を始めさせない
+        if self._add_spot_cid is not None:
             return
 
         # キャンバスの端なら余白調整ドラッグ（軸の外側でもつかめる）
