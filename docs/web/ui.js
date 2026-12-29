@@ -7,6 +7,7 @@ import {
   computeLayout, drawMap, defaultSettings, makeProjector,
   measureLabel, exportPngBlob, outputSize,
 } from './render.js';
+import { drawPoster, exportPosterBlob } from './poster.js';
 
 // デスクトップ版と同じ操作感にするための定数
 const SNAP_RATIO = 0.005;     // マーカーの真上に近づいたらX座標をスナップ
@@ -20,6 +21,7 @@ const state = {
   labelPositions: new Map(),   // waypointインデックス → [x, y]（回転後の座標）
   layout: null,
   drag: null,
+  posterBgImage: null,   // ポスター版フォトテーマの背景写真
 };
 
 const $ = (id) => document.getElementById(id);
@@ -51,6 +53,26 @@ function redraw() {
   const ctx = canvas.getContext('2d');
   drawMap(ctx, state.layout, { background: state.settings.previewBackground });
   $('out-size').textContent = `${canvas.width} × ${canvas.height} px`;
+  schedulePosterPreview();
+}
+
+// ポスターのプレビュー。等高線の生成が重いので、ドラッグ中など
+// redraw が連続する場面では少し待ってから描く。
+let posterPreviewTimer = null;
+function schedulePosterPreview() {
+  clearTimeout(posterPreviewTimer);
+  posterPreviewTimer = setTimeout(drawPosterPreview, 350);
+}
+
+function drawPosterPreview() {
+  if (!state.data) return;
+  drawPoster($('poster-preview'), state.data, {
+    theme: $('poster-theme').value,
+    size: $('poster-size').value,
+    title: $('poster-title').value.trim(),
+    angleDeg: state.settings.angleDeg,
+    bgImage: state.posterBgImage,
+  });
 }
 
 /** 画面上のマウス位置 → 出力ピクセル座標 */
@@ -327,6 +349,7 @@ async function loadGpxFile(file) {
     $('paste-area').disabled = false;
     $('parse-btn').disabled = false;
     $('save-btn').disabled = false;
+    $('poster-btn').disabled = false;
 
     const n = state.data.waypoints.length;
     refreshAll();
@@ -436,6 +459,33 @@ async function savePng() {
   }
 }
 
+async function savePoster() {
+  if (!state.data) return;
+  try {
+    const blob = await exportPosterBlob(state.data, {
+      theme: $('poster-theme').value,
+      size: $('poster-size').value,
+      title: $('poster-title').value.trim(),
+      angleDeg: state.settings.angleDeg,
+      bgImage: state.posterBgImage,
+    });
+    const now = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const name = `poster_${$('poster-theme').value}_`
+               + `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_`
+               + `${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.png`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setStatus(`${name} を保存しました（1枚絵ポスター版）`, 'ok');
+  } catch (err) {
+    setStatus(String(err.message || err), 'error');
+  }
+}
+
 // --- 起動 -----------------------------------------------------------------
 
 function init() {
@@ -510,6 +560,23 @@ function init() {
     });
   });
   $('save-btn').addEventListener('click', savePng);
+  $('poster-btn').addEventListener('click', savePoster);
+  $('poster-theme').addEventListener('change', drawPosterPreview);
+  $('poster-size').addEventListener('change', drawPosterPreview);
+  $('poster-title').addEventListener('input', schedulePosterPreview);
+  $('poster-photo-btn').addEventListener('click', () => $('poster-photo').click());
+  $('poster-photo').addEventListener('change', () => {
+    const file = $('poster-photo').files[0];
+    if (!file) return;
+    const img = new Image();
+    img.onload = () => {
+      state.posterBgImage = img;
+      $('poster-theme').value = 'photo';
+      drawPosterPreview();
+      setStatus(`背景写真「${file.name}」を設定しました`, 'ok');
+    };
+    img.src = URL.createObjectURL(file);
+  });
 
   $('copy-btn').addEventListener('click', async () => {
     const text = $('times').value;

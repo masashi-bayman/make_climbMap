@@ -259,6 +259,32 @@
         <button id="save-btn" class="primary" disabled>透過PNGを保存</button>
         <span id="out-size" class="muted"></span>
       </div>
+
+      <div class="row" style="margin-top:8px">
+        <span class="muted">ポスター版（1枚絵）</span>
+        <select id="poster-theme" style="font:inherit; padding:5px">
+          <option value="topo">地形図風</option>
+          <option value="night">ナイト</option>
+          <option value="photo">フォト</option>
+        </select>
+        <select id="poster-size" style="font:inherit; padding:5px">
+          <option value="1920x1080">1920×1080</option>
+          <option value="1080x1350">1080×1350</option>
+          <option value="1080x1080">1080×1080</option>
+        </select>
+        <input id="poster-title" type="text" placeholder="タイトル（空欄ならGPXのタイトル）"
+               style="font:inherit; padding:5px; min-width:220px">
+        <button id="poster-photo-btn">背景写真を選ぶ（フォト用）</button>
+        <input id="poster-photo" type="file" accept="image/*" hidden>
+        <button id="poster-btn" class="primary" disabled>ポスターPNGを保存</button>
+      </div>
+
+      <div style="margin-top:12px">
+        <span class="muted">ポスタープレビュー（保存される絵そのまま）</span>
+        <canvas id="poster-preview"
+                style="width:100%; height:auto; display:block; margin-top:6px;
+                       border:1px solid var(--border); border-radius:8px"></canvas>
+      </div>
     </div>
   </section>
 
