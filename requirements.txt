@@ -2,3 +2,6 @@ gpxpy>=1.5
 pandas>=1.5
 matplotlib>=3.6
 pytz
+# アニメーションをGIFで書き出すのに使う。matplotlib も内部で使っているが、
+# climbmap/animation.py が直接importするので、ここにも明記しておく。
+Pillow>=9.0
