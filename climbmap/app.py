@@ -31,9 +31,10 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from . import theme
 from .animation import AnimationSettings, TrackAnimation, find_ffmpeg
+from .cleanup import CleanSettings, clean
 from .fonts import setup_japanese_font
-from .gpx import (GpxData, format_waypoint_times, make_waypoint_at, parse_gpx,
-                  sort_by_arrival)
+from .gpx import (GpxData, format_waypoint_times, make_waypoint_at,
+                  nearest_track_index, parse_gpx, sort_by_arrival)
 from .geometry import rotate_points
 from .poster import PosterSettings, render_poster, save_poster
 from .rendering import Arrow, RenderSettings, render_map, save_png
@@ -140,6 +141,14 @@ class ClimbMapApp:
         self.label_positions: dict[int, tuple[float, float]] = {}
         # スポット追加のクリック待ち中だけ、matplotlibの接続IDが入る
         self._add_spot_cid = None
+        # 読み込んだままの軌跡。「整える」はいつでもやり直せるよう、
+        # 元をここに取っておき、描画用は毎回ここから作り直す。
+        self.raw_track = None
+        # 手で消した時間帯 [(開始, 終了), ...]（'YYYY-MM-DD HH:MM:SS'）
+        self.clean_cuts: list[tuple[str, str]] = []
+        # 寄り道の範囲をクリックで指定している最中の状態
+        self._cut_cid = None
+        self._cut_first = None
         self.spot_rows: list[dict] = []       # スポット一覧の行ウィジェット情報
         # 表示範囲 (x_min, x_max, y_min, y_max)。Noneなら自動
         self.view: tuple[float, float, float, float] | None = None
@@ -159,6 +168,11 @@ class ClimbMapApp:
         self.arrow_x_var = tk.StringVar(master=root, value="")
         self.arrow_y_var = tk.StringVar(master=root, value="")
         self.arrow_angle_var = tk.StringVar(master=root, value="0")
+        # 軌跡を整える設定
+        self.clean_enabled_var = tk.BooleanVar(master=root, value=False)
+        self.clean_jumps_var = tk.BooleanVar(master=root, value=True)
+        self.clean_stops_var = tk.BooleanVar(master=root, value=True)
+        self.clean_smooth_var = tk.IntVar(master=root, value=1)
         # ポスター版（1枚絵）の設定
         self.output_mode_var = tk.StringVar(master=root, value="overlay")
         self.anim_duration_var = tk.StringVar(master=root, value="12")
@@ -488,6 +502,60 @@ class ClimbMapApp:
     def _build_tab_adjust(self):
         tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=10)
         self.notebook.add(tab, text="整える")
+
+        ttk.Label(tab, text="軌跡", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w")
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="GPSが跳ねたところや、休憩中にその場で点が散らばった"
+                       "ところを取り除いて、線を見やすくします。"
+                  ).pack(anchor="w", pady=(2, 6))
+
+        ttk.Checkbutton(tab, text="軌跡を整える", style="Spot.TCheckbutton",
+                        variable=self.clean_enabled_var,
+                        command=self.apply_cleanup).pack(anchor="w")
+
+        opts = ttk.Frame(tab, style="Card.TFrame")
+        opts.pack(anchor="w", fill="x", padx=(16, 0))
+        ttk.Checkbutton(opts, text="ありえない速さのとびを取り除く",
+                        style="Spot.TCheckbutton", variable=self.clean_jumps_var,
+                        command=self.apply_cleanup).pack(anchor="w")
+        ttk.Checkbutton(opts, text="立ち止まっていた所をまとめる",
+                        style="Spot.TCheckbutton", variable=self.clean_stops_var,
+                        command=self.apply_cleanup).pack(anchor="w")
+
+        sm = ttk.Frame(opts, style="Card.TFrame")
+        sm.pack(anchor="w", pady=(4, 0))
+        ttk.Label(sm, text="ギザギザをならす", style="CardMuted.TLabel"
+                  ).pack(side="left", padx=(0, 6))
+        for label, lv in (("なし", 0), ("軽く", 1), ("しっかり", 2)):
+            ttk.Radiobutton(sm, text=label, value=lv,
+                            variable=self.clean_smooth_var,
+                            command=self.apply_cleanup).pack(side="left")
+
+        self.lbl_clean = ttk.Label(tab, style="CardMuted.TLabel", justify="left",
+                                   wraplength=330, text="")
+        self.lbl_clean.pack(anchor="w", pady=(6, 0))
+
+        ttk.Label(tab, text="寄り道を消す", style="Heading.TLabel",
+                  background=theme.CARD).pack(anchor="w", pady=(14, 0))
+        ttk.Label(tab, style="CardMuted.TLabel", justify="left", wraplength=330,
+                  text="道を間違えた区間など、消したいところの始めと終わりを"
+                       "地図上でクリックしてください。間の記録を取り除きます。"
+                  ).pack(anchor="w", pady=(2, 6))
+
+        cut_row = ttk.Frame(tab, style="Card.TFrame")
+        cut_row.pack(anchor="w")
+        self.cut_btn = ttk.Button(cut_row, text="範囲をクリックで指定",
+                                  style="Secondary.TButton",
+                                  command=self.start_pick_cut)
+        self.cut_btn.pack(side="left")
+        ttk.Button(cut_row, text="すべて戻す", style="Secondary.TButton",
+                   command=self.clear_cuts).pack(side="left", padx=(6, 0))
+
+        self.cut_list = ttk.Frame(tab, style="Card.TFrame")
+        self.cut_list.pack(anchor="w", fill="x", pady=(6, 0))
+
+        ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=14)
 
         ttk.Label(tab, text="方向矢印", style="Heading.TLabel",
                   background=theme.CARD).pack(anchor="w")
@@ -859,6 +927,13 @@ class ClimbMapApp:
         self.view = None
         self.last_saved_path = None
 
+        # 読み込んだままの軌跡を取っておく。整える設定を変えるたびに
+        # ここから作り直すので、何度でもやり直せる。
+        self.raw_track = data.track
+        self.clean_cuts.clear()
+        self._build_cut_list()
+        self.apply_cleanup(redraw=False)
+
         self.lbl_file.config(text=os.path.basename(path))
         self.lbl_saved_path.config(text="まだ保存していません")
 
@@ -1099,6 +1174,145 @@ class ClimbMapApp:
         self.redraw()
         self._refresh_times_text()
 
+    # ===== 軌跡を整える =====
+
+    def _clean_settings(self) -> CleanSettings:
+        return CleanSettings(
+            enabled=self.clean_enabled_var.get(),
+            drop_jumps=self.clean_jumps_var.get(),
+            merge_stops=self.clean_stops_var.get(),
+            smooth_level=self.clean_smooth_var.get(),
+            cuts=list(self.clean_cuts),
+        )
+
+    def apply_cleanup(self, redraw: bool = True):
+        """読み込んだままの軌跡から、整えた軌跡を作り直す。
+
+        元の軌跡 (raw_track) は書き換えない。チェックを外せば
+        いつでも元に戻せるようにするため。
+        """
+        if self.gpx_data is None or self.raw_track is None:
+            return
+        result = clean(self.raw_track, self._clean_settings())
+        self.gpx_data.track = result.track
+        # ならすと線が短くなるので、距離はならす前のものから計算する
+        self.gpx_data.stats_track = (
+            None if result.measure_track is result.track else result.measure_track)
+
+        if self.clean_enabled_var.get():
+            self.lbl_clean.config(
+                text=f"{result.summary()}／{len(self.raw_track)}点 → "
+                     f"{len(result.track)}点")
+        else:
+            self.lbl_clean.config(text="")
+
+        # 軌跡が変わるとラベルの手動調整位置がずれるので、
+        # 表示範囲だけ残してラベルは自動配置に戻す
+        self.label_positions = {}
+        if redraw:
+            self.redraw()
+
+    def start_pick_cut(self):
+        """消したい区間を地図上の2クリックで指定する"""
+        if self.render is None or self.gpx_data is None:
+            self.set_status("先にGPXを読み込んでください")
+            return
+        if self._cut_cid is not None:          # 二重に押されたら取り消す
+            self.cancel_pick_cut()
+            return
+
+        self._cut_first = None
+        self.cut_btn.configure(text="指定をやめる")
+        self.set_status("消したい区間の【始め】を軌跡の上でクリックしてください")
+
+        def on_click(event):
+            if event.inaxes is None or event.xdata is None or event.ydata is None:
+                return
+            self._pick_cut_point(event.xdata, event.ydata)
+
+        self._cut_cid = self.render.figure.canvas.mpl_connect(
+            "button_press_event", on_click)
+
+    def cancel_pick_cut(self):
+        """区間指定のクリック待ちを解除する"""
+        if self._cut_cid is None:
+            return
+        if self.render is not None:
+            self.render.figure.canvas.mpl_disconnect(self._cut_cid)
+        self._cut_cid = None
+        self._cut_first = None
+        self.cut_btn.configure(text="範囲をクリックで指定")
+
+    def _pick_cut_point(self, x: float, y: float):
+        """クリックされた点を軌跡に当てて、区間の始め／終わりを決める。
+
+        x, y は回転後の座標なので、回転前に戻してから軌跡に吸着させる。
+        消す範囲は「今表示している軌跡」ではなく元の軌跡で決める。
+        整え方を変えても、消した区間がずれないようにするため。
+        """
+        lons, lats, _ = rotate_points(
+            [x], [y], -self.render.angle_deg, center=self.render.center)
+        idx = nearest_track_index(self.raw_track, lats[0], lons[0])
+        stamp = self.raw_track["time_jst_str"].loc[idx]
+        if not stamp:
+            self.set_status("この軌跡には時刻が無いので、区間を指定できません",
+                            "error")
+            self.cancel_pick_cut()
+            return
+
+        if self._cut_first is None:
+            self._cut_first = stamp
+            self.set_status(f"始め {stamp[11:16]} ／ 次に【終わり】を"
+                            "クリックしてください")
+            return
+
+        a, b = sorted([self._cut_first, stamp])
+        self.cancel_pick_cut()
+        if a == b:
+            self.set_status("同じ場所が2回選ばれました。区間を指定しなおしてください")
+            return
+
+        self.clean_cuts.append((a, b))
+        # 区間を消すのは「整える」の一部なので、切っていなければ入れておく
+        if not self.clean_enabled_var.get():
+            self.clean_enabled_var.set(True)
+        self._build_cut_list()
+        self.apply_cleanup()
+        self.set_status(f"{a[11:16]}〜{b[11:16]} の記録を取り除きました")
+
+    def remove_cut(self, idx: int):
+        """消した区間を1つ戻す"""
+        if idx >= len(self.clean_cuts):
+            return
+        a, b = self.clean_cuts.pop(idx)
+        self._build_cut_list()
+        self.apply_cleanup()
+        self.set_status(f"{a[11:16]}〜{b[11:16]} を元に戻しました")
+
+    def clear_cuts(self):
+        """消した区間をすべて戻す"""
+        if not self.clean_cuts:
+            self.set_status("消している区間はありません")
+            return
+        n = len(self.clean_cuts)
+        self.clean_cuts.clear()
+        self._build_cut_list()
+        self.apply_cleanup()
+        self.set_status(f"{n}件の区間を元に戻しました")
+
+    def _build_cut_list(self):
+        """消した区間の一覧を作り直す"""
+        for child in self.cut_list.winfo_children():
+            child.destroy()
+        for i, (a, b) in enumerate(self.clean_cuts):
+            row = ttk.Frame(self.cut_list, style="Card.TFrame")
+            row.pack(anchor="w", fill="x", pady=1)
+            ttk.Label(row, text=f"{a[11:16]} 〜 {b[11:16]}",
+                      style="CardMuted.TLabel").pack(side="left")
+            ttk.Button(row, text="戻す", width=5, style="Tool.TButton",
+                       command=lambda k=i: self.remove_cut(k)
+                       ).pack(side="left", padx=(8, 0))
+
     # ===== スポットの追加・削除・並べ替え =====
 
     def start_add_spot(self):
@@ -1258,6 +1472,7 @@ class ClimbMapApp:
         self._pan_start = None
         self._edge_drag = None
         self.cancel_add_spot()
+        self.cancel_pick_cut()
 
         self.render = render_map(
             self.gpx_data, settings,

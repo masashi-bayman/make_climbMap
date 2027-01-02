@@ -171,7 +171,9 @@ def render_poster(data, settings: PosterSettings, font: str | None = None) -> Fi
     fig = Figure(figsize=(fig_w / dpi, fig_h / dpi), dpi=dpi)
     font_kw = {"fontname": font} if font else {}
     portrait = fig_h > fig_w
-    stats = compute_stats(data.track)
+    # 距離や標高は measure_track から計算する。軌跡を整えると
+    # 描画用の track はならしで角が丸まり、線が実際より短くなるため。
+    stats = compute_stats(data.measure_track)
     track = data.track
     elev = track["elevation"].interpolate(limit_direction="both").to_numpy(dtype=float) \
         if track["elevation"].notna().any() else None

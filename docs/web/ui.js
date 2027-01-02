@@ -11,6 +11,10 @@ import {
 } from './render.js';
 import { drawPoster, exportPosterBlob } from './poster.js';
 import { TrackAnimation, recordWebm } from './animation.js';
+import {
+  clean, cleanSummary, defaultCleanSettings,
+} from './cleanup.js';
+import { nearestTrackIndex } from './gpx.js';
 
 // デスクトップ版と同じ操作感にするための定数
 const SNAP_RATIO = 0.005;     // マーカーの真上に近づいたらX座標をスナップ
@@ -27,6 +31,12 @@ const state = {
   posterBgImage: null,   // ポスター版フォトテーマの背景写真
   addingSpot: false,     // スポット追加のクリック待ち中か
   playing: null,         // アニメーション再生中の状態
+  // 読み込んだままの軌跡。「整える」はいつでもやり直せるよう、
+  // 元をここに取っておき、描画用は毎回ここから作り直す。
+  rawTrack: null,
+  clean: defaultCleanSettings(),
+  pickingCut: false,     // 寄り道の範囲をクリックで指定している最中か
+  cutFirst: null,        // 1点目に選ばれた時刻
 };
 
 const $ = (id) => document.getElementById(id);
@@ -170,6 +180,11 @@ function onPointerDown(ev) {
   // クリック待ち中は、その場所にスポットを作る（ドラッグは始めない）
   if (state.addingSpot) {
     finishAddSpot(px);
+    return;
+  }
+  // 消す区間の指定待ち中も、ドラッグは始めない
+  if (state.pickingCut) {
+    pickCutPoint(px);
     return;
   }
 
@@ -391,6 +406,138 @@ async function saveAnimation() {
 
 // --- スポットの手動追加・削除・並べ替え -----------------------------------
 
+// --- 軌跡を整える ---------------------------------------------------------
+
+/**
+ * 読み込んだままの軌跡から、整えた軌跡を作り直す。
+ * 元の軌跡 (rawTrack) は書き換えない。チェックを外せばいつでも元に戻せる。
+ */
+function applyCleanup(redrawAfter = true) {
+  if (!state.data || !state.rawTrack) return;
+  const r = clean(state.rawTrack, state.clean);
+  state.data.track = r.track;
+  // ならすと線が短くなるので、距離はならす前のものから計算する
+  state.data.measureTrack = r.measureTrack === r.track ? null : r.measureTrack;
+
+  const note = $('clean-note');
+  if (note) {
+    note.textContent = state.clean.enabled
+      ? `${cleanSummary(r)}／${state.rawTrack.lat.length}点 → ${r.track.lat.length}点`
+      : '';
+  }
+  // 軌跡が変わるとラベルの手動調整位置がずれるので自動配置に戻す
+  state.labelPositions.clear();
+  if (redrawAfter) refreshAll();
+}
+
+function syncCleanControls() {
+  $('clean-enabled').checked = state.clean.enabled;
+  $('clean-jumps').checked = state.clean.dropJumps;
+  $('clean-stops').checked = state.clean.mergeStops;
+  $('clean-smooth').value = String(state.clean.smoothLevel);
+}
+
+function startPickCut() {
+  if (!state.data) {
+    setStatus('先にGPXファイルを読み込んでください', 'warn');
+    return;
+  }
+  if (state.pickingCut) {      // もう一度押したら取り消し
+    cancelPickCut();
+    return;
+  }
+  cancelAddSpot();
+  state.pickingCut = true;
+  state.cutFirst = null;
+  $('cut-btn').textContent = '指定をやめる';
+  $('preview').style.cursor = 'crosshair';
+  setStatus('消したい区間の【始め】を軌跡の上でクリックしてください', 'info');
+}
+
+function cancelPickCut() {
+  if (!state.pickingCut) return;
+  state.pickingCut = false;
+  state.cutFirst = null;
+  $('cut-btn').textContent = '範囲をクリックで指定';
+  $('preview').style.cursor = '';
+}
+
+/**
+ * クリックされた点を軌跡に当てて、区間の始め／終わりを決める。
+ * 消す範囲は「今表示している軌跡」ではなく元の軌跡で決める。
+ * 整え方を変えても、消した区間がずれないようにするため。
+ */
+function pickCutPoint(px) {
+  const p = makeProjector(state.layout);
+  const r = rotatePoints([p.invX(px.x)], [p.invY(px.y)],
+    -state.settings.angleDeg, state.layout.center);
+  const i = nearestTrackIndex(state.rawTrack, r.ys[0], r.xs[0]);
+  const stampAt = state.rawTrack.timeJstStr[i];
+  if (!stampAt) {
+    setStatus('この軌跡には時刻が無いので、区間を指定できません', 'warn');
+    cancelPickCut();
+    return;
+  }
+  if (state.cutFirst === null) {
+    state.cutFirst = stampAt;
+    setStatus(`始め ${stampAt.slice(11, 16)} ／ 次に【終わり】をクリックしてください`);
+    return;
+  }
+  const [a, b] = [state.cutFirst, stampAt].sort();
+  cancelPickCut();
+  if (a === b) {
+    setStatus('同じ場所が2回選ばれました。指定しなおしてください', 'warn');
+    return;
+  }
+  state.clean.cuts.push([a, b]);
+  // 区間を消すのは「整える」の一部なので、切っていなければ入れておく
+  if (!state.clean.enabled) {
+    state.clean.enabled = true;
+    syncCleanControls();
+  }
+  renderCuts();
+  applyCleanup();
+  setStatus(`${a.slice(11, 16)}〜${b.slice(11, 16)} の記録を取り除きました`, 'ok');
+}
+
+function removeCut(index) {
+  const [a, b] = state.clean.cuts[index] || [];
+  state.clean.cuts.splice(index, 1);
+  renderCuts();
+  applyCleanup();
+  if (a) setStatus(`${a.slice(11, 16)}〜${b.slice(11, 16)} を元に戻しました`);
+}
+
+function clearCuts() {
+  if (state.clean.cuts.length === 0) {
+    setStatus('消している区間はありません');
+    return;
+  }
+  const n = state.clean.cuts.length;
+  state.clean.cuts = [];
+  renderCuts();
+  applyCleanup();
+  setStatus(`${n}件の区間を元に戻しました`);
+}
+
+function renderCuts() {
+  const box = $('cut-list');
+  box.innerHTML = '';
+  state.clean.cuts.forEach(([a, b], i) => {
+    const row = document.createElement('div');
+    row.className = 'cut-row';
+    const label = document.createElement('span');
+    label.textContent = `${a.slice(11, 16)} 〜 ${b.slice(11, 16)}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ghost';
+    btn.textContent = '戻す';
+    btn.addEventListener('click', () => removeCut(i));
+    row.append(label, btn);
+    box.appendChild(row);
+  });
+}
+
 function startAddSpot() {
   if (!state.data) {
     setStatus('先にGPXファイルを読み込んでください', 'warn');
@@ -400,6 +547,7 @@ function startAddSpot() {
     cancelAddSpot();
     return;
   }
+  cancelPickCut();
   state.addingSpot = true;
   $('add-spot-btn').textContent = '地図をクリック（取消はもう一度）';
   $('preview').style.cursor = 'crosshair';
@@ -556,6 +704,15 @@ async function loadGpxFile(file) {
     state.labelPositions.clear();
     state.settings = defaultSettings();
     syncControls();
+
+    // 読み込んだままの軌跡を取っておく。整える設定を変えるたびに
+    // ここから作り直すので、何度でもやり直せる。
+    state.rawTrack = state.data.track;
+    state.clean.cuts = [];
+    cancelPickCut();
+    renderCuts();
+    syncCleanControls();
+    applyCleanup(false);
 
     $('file-name').textContent = file.name;
     $('drop').hidden = true;
@@ -732,6 +889,25 @@ function init() {
 
   $('add-spot-btn').addEventListener('click', startAddSpot);
   $('sort-spots-btn').addEventListener('click', sortSpots);
+
+  // 軌跡を整える
+  const cleanFields = [
+    ['clean-enabled', 'enabled'],
+    ['clean-jumps', 'dropJumps'],
+    ['clean-stops', 'mergeStops'],
+  ];
+  cleanFields.forEach(([id, key]) => {
+    $(id).addEventListener('change', () => {
+      state.clean[key] = $(id).checked;
+      applyCleanup();
+    });
+  });
+  $('clean-smooth').addEventListener('change', () => {
+    state.clean.smoothLevel = Number($('clean-smooth').value);
+    applyCleanup();
+  });
+  $('cut-btn').addEventListener('click', startPickCut);
+  $('cut-clear-btn').addEventListener('click', clearCuts);
   $('anim-play').addEventListener('click', togglePlay);
   $('anim-save').addEventListener('click', saveAnimation);
 
@@ -820,6 +996,7 @@ function init() {
 
   // 自動テストから表示範囲やラベル位置を確認するためのフック
   window.__state = state;
+  window.__mods = { rotatePoints, makeProjector };
 }
 
 init();

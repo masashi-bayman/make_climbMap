@@ -66,6 +66,16 @@ class GpxData:
     waypoints: list[Waypoint] = field(default_factory=list)
     title: str = ""  # GPXのメタデータ／トラック名（山行タイトル。無ければ空）
 
+    # 距離・標高を計算するための軌跡。軌跡を「整える」と、見た目のための
+    # ならしで角が丸まり、線の長さが実際より短くなる。そのため描画用の
+    # track とは別に、ならす前のものをここに持つ。整えていないときは None。
+    stats_track: pd.DataFrame | None = None
+
+    @property
+    def measure_track(self) -> pd.DataFrame:
+        """距離・標高を計算するときに使う軌跡。"""
+        return self.track if self.stats_track is None else self.stats_track
+
 
 def _clean_spot_name(name: str) -> str:
     """スポット名から [かな] などの角括弧部分を除去する"""
@@ -101,12 +111,17 @@ def make_waypoint_at(data: GpxData, lat: float, lon: float,
     実際に通った時刻になり、マーカーも軌跡の上に乗るので、
     GPXから読み込んだスポットと同じ扱いになる。
     """
-    row = data.track.loc[nearest_track_index(data.track, lat, lon)]
+    track = data.track
+    idx = nearest_track_index(track, lat, lon)
+    # 行ごと取り出す (track.loc[idx]) と、pandas が全列の型をそろえようとする。
+    # 'time' 列の時間帯は gpxpy が作ったもので、pytz のものと比べられずに
+    # 落ちることがあるため、必要な列だけを個別に読む。
+    stamp = track.at[idx, "time_jst_str"] if "time_jst_str" in track.columns else ""
     return Waypoint(
         name=name,
-        lat=float(row["latitude"]),
-        lon=float(row["longitude"]),
-        arrival_time=row["time_jst_str"],
+        lat=float(track.at[idx, "latitude"]),
+        lon=float(track.at[idx, "longitude"]),
+        arrival_time="" if pd.isna(stamp) else str(stamp),
     )
 
 

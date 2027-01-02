@@ -109,6 +109,18 @@
     color: #9CA3AF;
   }
   button.del:hover { color: #B91C1C; border-color: #B91C1C; }
+  /* 控えめなボタン（「すべて戻す」など、主役ではない操作） */
+  button.ghost { color: var(--muted); }
+  /* 消した区間の一覧 */
+  .cut-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .cut-row button { padding: 1px 8px; line-height: 1.3; font-size: 12px; }
   button.primary {
     background: var(--orange);
     border-color: var(--orange);
@@ -292,6 +304,48 @@
                 style="width:100%; height:auto; display:block; margin-top:6px;
                        border:1px solid var(--border); border-radius:8px"></canvas>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>軌跡を整える</h2>
+      <p class="note" style="margin-top:0">
+        GPSが跳ねたところや、休憩中にその場で点が散らばったところを
+        取り除いて、線を見やすくします。元の記録は書き換えないので、
+        チェックを外せばいつでも戻せます。
+      </p>
+      <label class="muted" style="display:block">
+        <input id="clean-enabled" type="checkbox">軌跡を整える</label>
+      <div style="margin:4px 0 0 18px">
+        <label class="muted" style="display:block">
+          <input id="clean-jumps" type="checkbox" checked>
+          ありえない速さのとびを取り除く</label>
+        <label class="muted" style="display:block">
+          <input id="clean-stops" type="checkbox" checked>
+          立ち止まっていた所をまとめる</label>
+        <label class="muted" style="display:inline-block; margin-top:4px">
+          ギザギザをならす
+          <select id="clean-smooth" style="font:inherit; padding:5px">
+            <option value="0">なし</option>
+            <option value="1" selected>軽く</option>
+            <option value="2">しっかり</option>
+          </select></label>
+      </div>
+      <p id="clean-note" class="note"></p>
+
+      <h2 style="margin-top:14px">寄り道を消す</h2>
+      <p class="note" style="margin-top:0">
+        道を間違えた区間など、消したいところの始めと終わりを地図上で
+        クリックしてください。間の記録を取り除きます。
+      </p>
+      <div class="row">
+        <button id="cut-btn">範囲をクリックで指定</button>
+        <button id="cut-clear-btn" class="ghost">すべて戻す</button>
+      </div>
+      <div id="cut-list" style="margin-top:6px"></div>
+      <p class="note">
+        距離と累積標高は「ならす前」の軌跡から計算します。ならすと角が
+        丸まって線が実際より短くなるためです。
+      </p>
     </div>
 
     <div class="card">

@@ -137,7 +137,9 @@ export function drawPoster(canvas, data, opts = {}) {
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   const portrait = H > W;
-  const stats = computeStats(data.track);
+  // 距離や標高は measureTrack から計算する。軌跡を整えると
+  // 描画用の track はならしで角が丸まり、線が実際より短くなるため。
+  const stats = computeStats(data.measureTrack || data.track);
   const { track } = data;
   const ele = track.ele;
   const hasEle = ele.some((e) => e !== null && e !== undefined);
